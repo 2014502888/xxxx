@@ -762,16 +762,13 @@ static void TEDebugDumpUI(void) {
         for (UIWindow *w in TEAllWindows()) {
             UIViewController *cs = TEDebugFindVC(w.rootViewController, csCls);
             if (!cs) continue;
-            BOOL mainPage = NO, defContent = NO, passcode = NO, notifExt = NO, longLook = NO, media = NO;
+            BOOL mainPage = NO, defContent = NO, passcode = NO, longLook = NO, media = NO;
             if ([cs respondsToSelector:NSSelectorFromString(@"isMainPageVisible")])
                 mainPage = ((BOOL (*)(id, SEL))objc_msgSend)(cs, NSSelectorFromString(@"isMainPageVisible"));
             if ([cs respondsToSelector:NSSelectorFromString(@"isLockScreenShowingDefaultContent")])
                 defContent = ((BOOL (*)(id, SEL))objc_msgSend)(cs, NSSelectorFromString(@"isLockScreenShowingDefaultContent"));
             if ([cs respondsToSelector:NSSelectorFromString(@"isPasscodeLockVisible")])
                 passcode = ((BOOL (*)(id, SEL))objc_msgSend)(cs, NSSelectorFromString(@"isPasscodeLockVisible"));
-            if ([cs respondsToSelector:NSSelectorFromString(@"isNotificationContentExtensionVisible:")]) {
-                // 有参数，跳过
-            }
             if ([cs respondsToSelector:NSSelectorFromString(@"isPresentingNotificationInLongLook")])
                 longLook = ((BOOL (*)(id, SEL))objc_msgSend)(cs, NSSelectorFromString(@"isPresentingNotificationInLongLook"));
             if ([cs respondsToSelector:NSSelectorFromString(@"isShowingMediaControls")])
