@@ -541,6 +541,8 @@ static BOOL TEHitIsDockOrIconOrControl(UIView *hit, BOOL allowPageIndicator) {
     for (UIView *v = hit; v && [v isKindOfClass:[UIView class]]; v = v.superview) {
         if (TEViewClassNameContains(v, @"IconView")) return YES;
         if (TEViewClassNameContains(v, @"Dock")) return YES;
+        if (TEViewClassNameContains(v, @"ControlCenter") ||
+            TEViewClassNameContains(v, @"CCUI")) return YES;
         if ([v isKindOfClass:[UIControl class]]) {
             if (allowPageIndicator &&
                 (TEViewClassNameContains(v, @"PageIndicator") || TEViewClassNameContains(v, @"PageControl"))) {
@@ -613,9 +615,37 @@ static void TEHandleDoubleTap(UITapGestureRecognizer *recognizer) {
     TEHandleDoubleTapAtPoint(window, point);
 }
 
+static BOOL TEControlCenterIsVisible(void) {
+    Class cls = objc_getClass("SBControlCenterController");
+    if (!cls) return NO;
+    id cc = nil;
+    SEL sharedSel = NSSelectorFromString(@"sharedInstanceIfExists");
+    if ([(id)cls respondsToSelector:sharedSel]) {
+        cc = ((id (*)(id, SEL))objc_msgSend)((id)cls, sharedSel);
+    }
+    if (!cc) {
+        sharedSel = NSSelectorFromString(@"sharedInstance");
+        if ([(id)cls respondsToSelector:sharedSel]) {
+            cc = ((id (*)(id, SEL))objc_msgSend)((id)cls, sharedSel);
+        }
+    }
+    if (!cc) return NO;
+
+    NSArray<NSString *> *stateSels = @[@"isPresentedOrDismissing", @"isPresented", @"isVisible"];
+    for (NSString *name in stateSels) {
+        SEL sel = NSSelectorFromString(name);
+        if ([cc respondsToSelector:sel]) {
+            if (((BOOL (*)(id, SEL))objc_msgSend)(cc, sel)) return YES;
+        }
+    }
+    return NO;
+}
+
 static void TEHandleSingleTap(UITapGestureRecognizer *recognizer) {
     if (!TEPrefBool(kPageDotKey, YES)) return;
     if (TEIsLocked()) return;
+    // 控制中心自己的翻页点/空白区域会覆盖全屏 window，命中时不能触发桌面翻页点锁屏。
+    if (TEControlCenterIsVisible()) return;
 
     UIWindow *window = (UIWindow *)recognizer.view;
     if (!window) return;
@@ -867,8 +897,86 @@ static void TEHintDidMoveToWindowHook(id self, SEL _cmd) {
 
 #pragma mark - 新增功能：设置 App 隐藏底部 App 列表与列表分割线
 
+// 折叠后的“应用设置”入口：点击后展示原本被隐藏的设置 App 底部第三方 App 列表。
+static NSArray *gTEThirdPartySpecifiers = nil;
+static Class gTEAppsListControllerClass = Nil;
+
+static id TESettingsAppsListSpecifiersHook(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return gTEThirdPartySpecifiers ?: [NSArray array];
+}
+
+static void TESettingsAppsListViewWillAppearHook(id self, SEL _cmd, BOOL animated) {
+    Class superCls = class_getSuperclass(object_getClass(self));
+    if (superCls) {
+        Method superMethod = class_getInstanceMethod(superCls, _cmd);
+        if (superMethod) {
+            IMP superImp = method_getImplementation(superMethod);
+            if (superImp) ((void (*)(id, SEL, BOOL))superImp)(self, _cmd, animated);
+        }
+    }
+    if ([self isKindOfClass:[UIViewController class]]) {
+        ((UIViewController *)self).title = @"应用设置";
+    }
+    SEL reloadSel = NSSelectorFromString(@"reloadSpecifiers");
+    if ([self respondsToSelector:reloadSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(self, reloadSel);
+    }
+}
+
+static Class TETeAppsListControllerClass(void) {
+    if (gTEAppsListControllerClass) return gTEAppsListControllerClass;
+    Class superCls = objc_getClass("PSListController");
+    if (!superCls) return Nil;
+
+    Class cls = objc_getClass("TEAppsSettingsListController");
+    if (!cls) {
+        cls = objc_allocateClassPair(superCls, "TEAppsSettingsListController", 0);
+        if (!cls) return Nil;
+
+        SEL specsSel = NSSelectorFromString(@"specifiers");
+        SEL appearSel = NSSelectorFromString(@"viewWillAppear:");
+        Method specsMethod = class_getInstanceMethod(superCls, specsSel);
+        Method appearMethod = class_getInstanceMethod(superCls, appearSel);
+        class_addMethod(cls, specsSel, (IMP)TESettingsAppsListSpecifiersHook,
+                        specsMethod ? method_getTypeEncoding(specsMethod) : "@@:");
+        class_addMethod(cls, appearSel, (IMP)TESettingsAppsListViewWillAppearHook,
+                        appearMethod ? method_getTypeEncoding(appearMethod) : "v@:c");
+        objc_registerClassPair(cls);
+    }
+    gTEAppsListControllerClass = cls;
+    return cls;
+}
+
+static id TECreateAppsFolderSpecifier(void) {
+    Class specCls = objc_getClass("PSSpecifier");
+    Class listCls = TETeAppsListControllerClass();
+    if (!specCls || !listCls) return nil;
+
+    SEL createSel = NSSelectorFromString(@"preferenceSpecifierNamed:target:set:get:detail:cell:edit:");
+    if (![(id)specCls respondsToSelector:createSel]) return nil;
+
+    id spec = ((id (*)(id, SEL, id, id, SEL, SEL, Class, int, Class))objc_msgSend)(
+        (id)specCls, createSel, @"应用设置", nil, (SEL)0, (SEL)0, listCls, 1, Nil);
+    if (!spec) return nil;
+
+    SEL setPropSel = NSSelectorFromString(@"setProperty:forKey:");
+    if ([spec respondsToSelector:setPropSel]) {
+        ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, @"TEAppsSettingsEntry", @"id");
+    }
+    return spec;
+}
+
 static void TESettingsLoadThirdPartyHook(id self, SEL _cmd, id completion) {
-    if (TEPrefBool(kHideSettingsAppListKey, YES)) {
+    if (!TEPrefBool(kHideSettingsAppListKey, YES)) {
+        IMP orig = TEOriginalIMPFor(self, _cmd);
+        if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, completion);
+        return;
+    }
+
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (!orig) {
         if (completion) {
             void (^block)(id, id) = (void (^)(id, id))completion;
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -877,8 +985,26 @@ static void TESettingsLoadThirdPartyHook(id self, SEL _cmd, id completion) {
         }
         return;
     }
-    IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, completion);
+
+    // 仍然调用系统原实现加载真实的第三方 App specifier，只把列表折叠成“应用设置”一行。
+    void (^wrapper)(id, id) = ^(id specs, id moved) {
+        (void)moved;
+        NSArray *specsCopy = [specs isKindOfClass:[NSArray class]] ? [specs copy] : [[NSArray alloc] init];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [gTEThirdPartySpecifiers release];
+            gTEThirdPartySpecifiers = specsCopy;
+
+            id folder = TECreateAppsFolderSpecifier();
+            NSArray *out = folder ? [NSArray arrayWithObject:folder] : [NSArray array];
+            if (completion) {
+                void (^done)(id, id) = (void (^)(id, id))completion;
+                done(out, @{});
+            }
+        });
+    };
+    void (^wrapperCopy)(id, id) = [wrapper copy];
+    ((void (*)(id, SEL, id))orig)(self, _cmd, wrapperCopy);
+    [wrapperCopy release];
 }
 
 static void TESettingsSetSeparatorStyleHook(id self, SEL _cmd, NSInteger style) {
@@ -1182,28 +1308,53 @@ static void TETodayViewForceHiddenSetterHook(id self, SEL _cmd, BOOL hidden) {
     if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, hidden);
 }
 
+// fromLeading=YES 是主屏最左侧的今日视图（负一屏）；fromLeading=NO 是主屏最右侧的资源库（尾部 overlay）。
+static BOOL TEShouldBlockHomeOverlayDirection(BOOL fromLeading) {
+    if (fromLeading) return TEPrefBool(kDisableTodayViewKey, YES);
+    return TEPrefBool(kDisableAppLibraryKey, YES);
+}
+
+static BOOL TEHomeOverlayCurrentDirectionBlocked(id self) {
+    if (!self) return NO;
+    SEL ovSel = NSSelectorFromString(@"overlayViewController");
+    if (![self respondsToSelector:ovSel]) return NO;
+    id ov = ((id (*)(id, SEL))objc_msgSend)(self, ovSel);
+    if (!ov) return NO;
+
+    BOOL fromLeading = NO;
+    SEL directionSel = NSSelectorFromString(@"isFromLeading");
+    if ([ov respondsToSelector:directionSel]) {
+        fromLeading = ((BOOL (*)(id, SEL))objc_msgSend)(ov, directionSel);
+    } else if ([ov respondsToSelector:NSSelectorFromString(@"fromLeading")]) {
+        fromLeading = ((BOOL (*)(id, SEL))objc_msgSend)(ov, NSSelectorFromString(@"fromLeading"));
+    } else {
+        return NO;
+    }
+    return TEShouldBlockHomeOverlayDirection(fromLeading);
+}
+
 static double TETodayViewOverlayProgressHook(id self, SEL _cmd, double translation, double initialProgress, BOOL fromLeading) {
-    if (fromLeading && TEPrefBool(kDisableTodayViewKey, YES)) return 0.0;
+    if (TEShouldBlockHomeOverlayDirection(fromLeading)) return 0.0;
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) return ((double (*)(id, SEL, double, double, BOOL))orig)(self, _cmd, translation, initialProgress, fromLeading);
     return 0.0;
 }
 
 static double TETodayViewOverlayFinalProgressHook(id self, SEL _cmd, double translation, double velocity, double initialProgress, BOOL fromLeading) {
-    if (fromLeading && TEPrefBool(kDisableTodayViewKey, YES)) return 0.0;
+    if (TEShouldBlockHomeOverlayDirection(fromLeading)) return 0.0;
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) return ((double (*)(id, SEL, double, double, double, BOOL))orig)(self, _cmd, translation, velocity, initialProgress, fromLeading);
     return 0.0;
 }
 
 static void TETodayViewOverlayPresentHook(id self, SEL _cmd, BOOL animated, BOOL fromLeading) {
-    if (fromLeading && TEPrefBool(kDisableTodayViewKey, YES)) return;
+    if (TEShouldBlockHomeOverlayDirection(fromLeading)) return;
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, BOOL, BOOL))orig)(self, _cmd, animated, fromLeading);
 }
 
 static void TETodayViewOverlayPresentCompletionHook(id self, SEL _cmd, BOOL animated, BOOL fromLeading, id completion) {
-    if (fromLeading && TEPrefBool(kDisableTodayViewKey, YES)) {
+    if (TEShouldBlockHomeOverlayDirection(fromLeading)) {
         if (completion) {
             void (^done)(BOOL) = (void (^)(BOOL))completion;
             dispatch_async(dispatch_get_main_queue(), ^{ done(NO); });
@@ -1212,6 +1363,30 @@ static void TETodayViewOverlayPresentCompletionHook(id self, SEL _cmd, BOOL anim
     }
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, BOOL, BOOL, id))orig)(self, _cmd, animated, fromLeading, completion);
+}
+
+static void TEHomeOverlaySetProgressFromLeadingHook(id self, SEL _cmd, double progress, BOOL fromLeading, BOOL interactive, BOOL animated, id completion) {
+    if (TEShouldBlockHomeOverlayDirection(fromLeading)) progress = 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, double, BOOL, BOOL, BOOL, id))orig)(self, _cmd, progress, fromLeading, interactive, animated, completion);
+}
+
+static void TEHomeOverlaySetProgressFromLeadingShortHook(id self, SEL _cmd, double progress, BOOL fromLeading) {
+    if (TEShouldBlockHomeOverlayDirection(fromLeading)) progress = 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, double, BOOL))orig)(self, _cmd, progress, fromLeading);
+}
+
+static void TEHomeOverlaySetProgressHook(id self, SEL _cmd, double progress, BOOL interactive, BOOL animated, id completion) {
+    if (TEHomeOverlayCurrentDirectionBlocked(self)) progress = 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, double, BOOL, BOOL, id))orig)(self, _cmd, progress, interactive, animated, completion);
+}
+
+static void TEHomeOverlaySetProgressPlainHook(id self, SEL _cmd, double progress) {
+    if (TEHomeOverlayCurrentDirectionBlocked(self)) progress = 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, double))orig)(self, _cmd, progress);
 }
 
 static BOOL TEPolicySpotlightAllowedHook(id self, SEL _cmd, id *explanation) {
@@ -1263,6 +1438,126 @@ static void TEAppLibrarySetterNoOp(id self, SEL _cmd, BOOL value) {
     if (TEPrefBool(kDisableAppLibraryKey, YES)) return;
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, value);
+}
+
+// 禁用资源库时，除了隐藏 Dock 入口和策略开关，还要把主屏横向分页锁在最后一个正常桌面页，
+// 否则向右滑到资源库尾页时仍会出现页面滑动/回弹视觉。
+static BOOL TESBRootLastIconPageOffsetX(id rootView, CGFloat *outX) {
+    if (!rootView || !outX) return NO;
+
+    SEL lastIdxSel = NSSelectorFromString(@"lastIconPageIndex");
+    if (![rootView respondsToSelector:lastIdxSel]) return NO;
+    long long lastIdx = ((long long (*)(id, SEL))objc_msgSend)(rootView, lastIdxSel);
+    if (lastIdx < 0 || lastIdx > 100) return NO;
+
+    SEL offsetSel = NSSelectorFromString(@"_scrollOffsetForPageAtIndex:");
+    if ([rootView respondsToSelector:offsetSel]) {
+        CGPoint p = ((CGPoint (*)(id, SEL, long long))objc_msgSend)(rootView, offsetSel, lastIdx);
+        *outX = p.x;
+        return YES;
+    }
+
+    SEL offsetWidthSel = NSSelectorFromString(@"_scrollOffsetForPageAtIndex:pageWidth:");
+    SEL pageWidthSel = NSSelectorFromString(@"_pageWidth");
+    if ([rootView respondsToSelector:offsetWidthSel] && [rootView respondsToSelector:pageWidthSel]) {
+        double pageWidth = ((double (*)(id, SEL))objc_msgSend)(rootView, pageWidthSel);
+        if (pageWidth > 0.0) {
+            CGPoint p = ((CGPoint (*)(id, SEL, long long, double))objc_msgSend)(rootView, offsetWidthSel, lastIdx, pageWidth);
+            *outX = p.x;
+            return YES;
+        }
+    }
+
+    SEL trailingOffsetSel = NSSelectorFromString(@"trailingCustomViewPageScrollOffset");
+    if ([rootView respondsToSelector:trailingOffsetSel] && [rootView respondsToSelector:pageWidthSel]) {
+        double pageWidth = ((double (*)(id, SEL))objc_msgSend)(rootView, pageWidthSel);
+        double trailingX = ((double (*)(id, SEL))objc_msgSend)(rootView, trailingOffsetSel);
+        if (pageWidth > 0.0 && trailingX > pageWidth) {
+            *outX = trailingX - pageWidth;
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL TESBRootShouldPinScrollingHook(id self, SEL _cmd, CGPoint *proposed) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    BOOL pinned = orig ? ((BOOL (*)(id, SEL, CGPoint *))orig)(self, _cmd, proposed) : NO;
+    if (!TEPrefBool(kDisableAppLibraryKey, YES)) return pinned;
+
+    CGFloat maxX = 0.0;
+    if (proposed && TESBRootLastIconPageOffsetX(self, &maxX) && proposed->x > maxX + 0.5) {
+        proposed->x = maxX;
+        return YES;
+    }
+    return pinned;
+}
+
+static BOOL TESBRootIconScrollViewShouldSetOffsetHook(id self, SEL _cmd, id scrollView, CGPoint *offset, BOOL animated) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    BOOL allowed = orig ? ((BOOL (*)(id, SEL, id, CGPoint *, BOOL))orig)(self, _cmd, scrollView, offset, animated) : YES;
+    if (TEPrefBool(kDisableAppLibraryKey, YES) && offset) {
+        CGFloat maxX = 0.0;
+        if (TESBRootLastIconPageOffsetX(self, &maxX) && offset->x > maxX + 0.5) {
+            offset->x = maxX;
+        }
+    }
+    return allowed;
+}
+
+static CGPoint TESBRootAdjustedOffsetHook(id self, SEL _cmd, id scrollView,
+                                          CGPoint offset, CGPoint translation,
+                                          CGPoint startPoint, CGPoint location,
+                                          double *horizontalVelocity, double *verticalVelocity) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    CGPoint result = orig ? ((CGPoint (*)(id, SEL, id, CGPoint, CGPoint, CGPoint, CGPoint, double *, double *))orig)(
+        self, _cmd, scrollView, offset, translation, startPoint, location, horizontalVelocity, verticalVelocity) : offset;
+    if (TEPrefBool(kDisableAppLibraryKey, YES)) {
+        CGFloat maxX = 0.0;
+        if (TESBRootLastIconPageOffsetX(self, &maxX) && result.x > maxX + 0.5) {
+            result.x = maxX;
+            if (horizontalVelocity && *horizontalVelocity > 0.0) *horizontalVelocity = 0.0;
+        }
+    }
+    return result;
+}
+
+static void TESBRootWillEndDraggingHook(id self, SEL _cmd, id scrollView, CGPoint velocity, CGPoint *targetContentOffset) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id, CGPoint, CGPoint *))orig)(self, _cmd, scrollView, velocity, targetContentOffset);
+    if (TEPrefBool(kDisableAppLibraryKey, YES) && targetContentOffset) {
+        CGFloat maxX = 0.0;
+        if (TESBRootLastIconPageOffsetX(self, &maxX) && targetContentOffset->x > maxX + 0.5) {
+            targetContentOffset->x = maxX;
+        }
+    }
+}
+
+static BOOL TEIgnoreLastPageOverscrollHook(id self, SEL _cmd, long long orientation) {
+    if (TEPrefBool(kDisableAppLibraryKey, YES)) return YES;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL, long long))orig)(self, _cmd, orientation);
+    return NO;
+}
+
+static BOOL TEIgnoreLastPageOverscrollCurrentHook(id self, SEL _cmd) {
+    if (TEPrefBool(kDisableAppLibraryKey, YES)) return YES;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL))orig)(self, _cmd);
+    return NO;
+}
+
+static double TETrailingCustomProgressHook(id self, SEL _cmd) {
+    if (TEPrefBool(kDisableAppLibraryKey, YES)) return 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((double (*)(id, SEL))orig)(self, _cmd);
+    return 0.0;
+}
+
+static void TESetTrailingCustomProgressHook(id self, SEL _cmd, double progress) {
+    if (TEPrefBool(kDisableAppLibraryKey, YES)) progress = 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, double))orig)(self, _cmd, progress);
 }
 
 static void TEDockSetBackgroundAlphaHook(id self, SEL _cmd, CGFloat alpha) {
@@ -1530,6 +1825,111 @@ static void TESetAllowedPagesHook(id self, SEL _cmd, id pages) {
     if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, pages);
 }
 
+// 禁用左滑相机后，仅移除相机页仍可能保留横向橡皮筋位移；这里把锁屏横向滚动夹在主页面，
+// 让向左滑与负一屏禁用后的效果一致（完全无反应）。
+static BOOL TECoverSheetMainPageOffsetX(id coverSheetView, CGFloat *outX) {
+    if (!coverSheetView || !outX) return NO;
+    SEL idxSel = NSSelectorFromString(@"_indexOfMainPage");
+    if (![coverSheetView respondsToSelector:idxSel]) return NO;
+    unsigned long long idx = ((unsigned long long (*)(id, SEL))objc_msgSend)(coverSheetView, idxSel);
+    if (idx > 64) return NO;
+
+    SEL svSel = NSSelectorFromString(@"scrollView");
+    if (![coverSheetView respondsToSelector:svSel]) return NO;
+    id sv = ((id (*)(id, SEL))objc_msgSend)(coverSheetView, svSel);
+    if (!sv) return NO;
+
+    SEL offSel = NSSelectorFromString(@"contentOffsetForPageAtIndex:");
+    if (![sv respondsToSelector:offSel]) return NO;
+    CGPoint p = ((CGPoint (*)(id, SEL, unsigned long long))objc_msgSend)(sv, offSel, idx);
+    *outX = p.x;
+    return YES;
+}
+
+static BOOL TECSScrollViewMainPageOffsetX(id scrollView, CGFloat *outX) {
+    if (!scrollView || !outX) return NO;
+    SEL delegateSel = NSSelectorFromString(@"delegate");
+    if (![scrollView respondsToSelector:delegateSel]) return NO;
+    id delegate = ((id (*)(id, SEL))objc_msgSend)(scrollView, delegateSel);
+    if (delegate && TECoverSheetMainPageOffsetX(delegate, outX)) return YES;
+
+    SEL pagesSel = NSSelectorFromString(@"pageViews");
+    if (![scrollView respondsToSelector:pagesSel]) return NO;
+    id pagesObj = ((id (*)(id, SEL))objc_msgSend)(scrollView, pagesSel);
+    if (![pagesObj isKindOfClass:[NSArray class]]) return NO;
+    NSArray *pages = (NSArray *)pagesObj;
+    SEL offSel = NSSelectorFromString(@"contentOffsetForPageAtIndex:");
+    if (![scrollView respondsToSelector:offSel]) return NO;
+    for (NSUInteger i = 0; i < pages.count; i++) {
+        NSString *clsName = NSStringFromClass([pages[i] class]);
+        if (![clsName containsString:@"MainPage"]) continue;
+        CGPoint p = ((CGPoint (*)(id, SEL, NSUInteger))objc_msgSend)(scrollView, offSel, i);
+        *outX = p.x;
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL TECoverSheetShouldSetOffsetHook(id self, SEL _cmd, id scrollView, CGPoint offset, BOOL animated) {
+    if (TEPrefBool(kDisableLSCameraKey, YES)) {
+        SEL setIgnoreSel = NSSelectorFromString(@"setIgnoresOverscrollOnMainPage:");
+        if ([self respondsToSelector:setIgnoreSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(self, setIgnoreSel, YES);
+        }
+        CGFloat maxX = 0.0;
+        if (TECoverSheetMainPageOffsetX(self, &maxX) && offset.x > maxX + 0.5) return NO;
+    }
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL, id, CGPoint, BOOL))orig)(self, _cmd, scrollView, offset, animated);
+    return YES;
+}
+
+static CGPoint TECoverSheetAdjustedOffsetHook(id self, SEL _cmd, id scrollView,
+                                               CGPoint offset, CGPoint translation,
+                                               CGPoint startPoint, CGPoint location,
+                                               double *horizontalVelocity, double *verticalVelocity) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    CGPoint result = orig ? ((CGPoint (*)(id, SEL, id, CGPoint, CGPoint, CGPoint, CGPoint, double *, double *))orig)(
+        self, _cmd, scrollView, offset, translation, startPoint, location, horizontalVelocity, verticalVelocity) : offset;
+    if (TEPrefBool(kDisableLSCameraKey, YES)) {
+        CGFloat maxX = 0.0;
+        if (TECoverSheetMainPageOffsetX(self, &maxX) && result.x > maxX + 0.5) {
+            result.x = maxX;
+            if (horizontalVelocity && *horizontalVelocity > 0.0) *horizontalVelocity = 0.0;
+        }
+    }
+    return result;
+}
+
+static void TECoverSheetWillEndDraggingHook(id self, SEL _cmd, id scrollView, CGPoint velocity, CGPoint *targetContentOffset) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id, CGPoint, CGPoint *))orig)(self, _cmd, scrollView, velocity, targetContentOffset);
+    if (TEPrefBool(kDisableLSCameraKey, YES) && targetContentOffset) {
+        CGFloat maxX = 0.0;
+        if (TECoverSheetMainPageOffsetX(self, &maxX) && targetContentOffset->x > maxX + 0.5) {
+            targetContentOffset->x = maxX;
+        }
+    }
+}
+
+static void TECSScrollViewSetOffsetHook(id self, SEL _cmd, CGPoint offset) {
+    if (TEPrefBool(kDisableLSCameraKey, YES)) {
+        CGFloat maxX = 0.0;
+        if (TECSScrollViewMainPageOffsetX(self, &maxX) && offset.x > maxX + 0.5) offset.x = maxX;
+    }
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, CGPoint))orig)(self, _cmd, offset);
+}
+
+static void TECSScrollViewSetOffsetAnimatedHook(id self, SEL _cmd, CGPoint offset, BOOL animated) {
+    if (TEPrefBool(kDisableLSCameraKey, YES)) {
+        CGFloat maxX = 0.0;
+        if (TECSScrollViewMainPageOffsetX(self, &maxX) && offset.x > maxX + 0.5) offset.x = maxX;
+    }
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, CGPoint, BOOL))orig)(self, _cmd, offset, animated);
+}
+
 #pragma mark - 新增功能：隐藏返回前一个 App 文字导航
 
 static BOOL TEBreadcrumbShouldAddHook(id self, SEL _cmd, id entity, id sceneHandle, id context) {
@@ -1721,11 +2121,15 @@ static void TEInstallSpringBoardFeatureHooks(void) {
     TEHookClassSelector("SBRootFolderController", "setLeadingCustomViewPageHidden:", (IMP)TETodayViewForceHiddenSetterHook);
     TEHookClassSelector("SBRootFolderView", "isLeadingCustomViewPageHidden", (IMP)TETodayViewHiddenBoolHook);
     TEHookClassSelector("SBRootFolderView", "setLeadingCustomViewPageHidden:", (IMP)TETodayViewForceHiddenSetterHook);
-    // iOS 15 另一种路径：从首屏向右滑出今日视图覆盖层
+    // iOS 15 另一种路径：从首屏向右滑出今日视图覆盖层 / 从末页向左滑出资源库覆盖层
     TEHookClassSelector("SBHomeScreenOverlayController", "presentationProgressForTranslation:initialPresentationProgress:fromLeading:", (IMP)TETodayViewOverlayProgressHook);
     TEHookClassSelector("SBHomeScreenOverlayController", "finalPresentationProgressForTranslation:velocity:initialPresentationProgress:fromLeading:", (IMP)TETodayViewOverlayFinalProgressHook);
     TEHookClassSelector("SBHomeScreenOverlayController", "presentAnimated:fromLeading:", (IMP)TETodayViewOverlayPresentHook);
     TEHookClassSelector("SBHomeScreenOverlayController", "presentAnimated:fromLeading:completionHandler:", (IMP)TETodayViewOverlayPresentCompletionHook);
+    TEHookClassSelector("SBHomeScreenOverlayController", "setPresentationProgress:fromLeading:interactive:animated:completionHandler:", (IMP)TEHomeOverlaySetProgressFromLeadingHook);
+    TEHookClassSelector("SBHomeScreenOverlayController", "setPresentationProgress:fromLeading:", (IMP)TEHomeOverlaySetProgressFromLeadingShortHook);
+    TEHookClassSelector("SBHomeScreenOverlayController", "setPresentationProgress:interactive:animated:completionHandler:", (IMP)TEHomeOverlaySetProgressHook);
+    TEHookClassSelector("SBHomeScreenOverlayController", "setPresentationProgress:", (IMP)TEHomeOverlaySetProgressPlainHook);
 
     // 7. 禁用桌面下拉搜索
     TEHookClassSelector("SBMainDisplayPolicyAggregator", "_allowsCapabilitySpotlightWithExplanation:", (IMP)TEPolicySpotlightAllowedHook);
@@ -1739,6 +2143,7 @@ static void TEInstallSpringBoardFeatureHooks(void) {
     // 8. 禁用桌面资源库
     TEHookClassSelector("SBIconController", "isAppLibraryAllowed", (IMP)TEAppLibraryBoolNO);
     TEHookClassSelector("SBIconController", "isAppLibrarySupported", (IMP)TEAppLibraryBoolNO);
+    TEHookClassSelector("SBIconController", "isLibraryOverlayPresented", (IMP)TEAppLibraryBoolNO);
     TEHookClassSelector("SBFloatingDockDefaults", "appLibraryEnabled", (IMP)TEAppLibraryBoolNO);
     TEHookClassSelector("SBFloatingDockDefaults", "setAppLibraryEnabled:", (IMP)TEAppLibrarySetterNoOp);
     TEHookClassSelector("SBFloatingDockDefaults", "recentsEnabled", (IMP)TEAppLibraryBoolNO);
@@ -1749,6 +2154,16 @@ static void TEInstallSpringBoardFeatureHooks(void) {
     TEHookClassSelector("SBFloatingDockRootViewController", "isLibraryPodIconEnabled", (IMP)TEAppLibraryBoolNO);
     TEHookClassSelector("SBFloatingDockSuggestionsModel", "recentsEnabled", (IMP)TEAppLibraryBoolNO);
     TEHookClassSelector("SBFloatingDockSuggestionsModel", "setRecentsEnabled:", (IMP)TEAppLibrarySetterNoOp);
+    // 锁住主屏末页，禁止向资源库尾页滑动或回弹；同时把资源库尾页可见进度钉在 0。
+    TEHookClassSelector("SBRootFolderView", "shouldPinScrollingToFirstOrLastPageScrollOffsetForProposedScrollOffset:", (IMP)TESBRootShouldPinScrollingHook);
+    TEHookClassSelector("SBRootFolderView", "iconScrollView:shouldSetContentOffset:animated:", (IMP)TESBRootIconScrollViewShouldSetOffsetHook);
+    TEHookClassSelector("SBRootFolderView", "_scrollView:adjustedOffsetForOffset:translation:startPoint:locationInView:horizontalVelocity:verticalVelocity:", (IMP)TESBRootAdjustedOffsetHook);
+    TEHookClassSelector("SBRootFolderView", "scrollViewWillEndDragging:withVelocity:targetContentOffset:", (IMP)TESBRootWillEndDraggingHook);
+    TEHookClassSelector("SBRootFolderView", "_shouldIgnoreOverscrollOnLastPageForOrientation:", (IMP)TEIgnoreLastPageOverscrollHook);
+    TEHookClassSelector("SBRootFolderView", "_shouldIgnoreOverscrollOnLastPageForCurrentOrientation", (IMP)TEIgnoreLastPageOverscrollCurrentHook);
+    TEHookClassSelector("SBRootFolderView", "trailingCustomViewVisibilityProgress", (IMP)TETrailingCustomProgressHook);
+    TEHookClassSelector("SBRootFolderView", "setTrailingCustomViewVisibilityProgress:", (IMP)TESetTrailingCustomProgressHook);
+    TEHookClassSelector("SBRootFolderController", "_trailingCustomViewVisibilityProgress", (IMP)TETrailingCustomProgressHook);
 
     // 9. Dock 背景透明
     TEHookClassSelector("SBDockView", "setBackgroundAlpha:", (IMP)TEDockSetBackgroundAlphaHook);
@@ -1788,6 +2203,12 @@ static void TEInstallSpringBoardFeatureHooks(void) {
     TEHookClassMethod("SBDashBoardCameraPageViewController", "isAvailableForConfiguration", (IMP)TECameraPageAvailableHook);
     TEHookClassSelector("CSCoverSheetViewController", "_eligiblePageViewControllers", (IMP)TEEligiblePagesHook);
     TEHookClassSelector("CSCoverSheetViewController", "_setAllowedPageViewControllers:", (IMP)TESetAllowedPagesHook);
+    // 锁屏横向分页夹在主页面，向左滑不再出现相机页回弹/位移
+    TEHookClassSelector("CSCoverSheetView", "coverSheetScrollView:shouldSetContentOffset:animated:", (IMP)TECoverSheetShouldSetOffsetHook);
+    TEHookClassSelector("CSCoverSheetView", "_scrollView:adjustedOffsetForOffset:translation:startPoint:locationInView:horizontalVelocity:verticalVelocity:", (IMP)TECoverSheetAdjustedOffsetHook);
+    TEHookClassSelector("CSCoverSheetView", "scrollViewWillEndDragging:withVelocity:targetContentOffset:", (IMP)TECoverSheetWillEndDraggingHook);
+    TEHookClassSelector("CSScrollView", "setContentOffset:", (IMP)TECSScrollViewSetOffsetHook);
+    TEHookClassSelector("CSScrollView", "setContentOffset:animated:", (IMP)TECSScrollViewSetOffsetAnimatedHook);
 
     // 16. 隐藏应用间跳转后的“返回前一个 App”文字导航
     TEHookClassMethod("SBDeviceApplicationSceneStatusBarBreadcrumbProvider", "_shouldAddBreadcrumbToActivatingSceneEntity:sceneHandle:withTransitionContext:", (IMP)TEBreadcrumbShouldAddHook);
