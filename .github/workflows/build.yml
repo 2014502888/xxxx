@@ -35,6 +35,7 @@ jobs:
           if [ ! -d "$THEOS_DIR/.git" ]; then
             git clone --recursive https://github.com/theos/theos.git "$THEOS_DIR"
           fi
+          export THEOS="$THEOS_DIR"
           echo "THEOS=$THEOS_DIR" >> $GITHUB_ENV
           echo "THEOS_PACKAGE_SCHEME=rootless" >> $GITHUB_ENV
           if [ ! -d "$THEOS_DIR/sdks/iPhoneOS16.5.sdk" ]; then
