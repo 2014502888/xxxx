@@ -902,8 +902,20 @@ static NSArray *gTEThirdPartySpecifiers = nil;
 static Class gTEAppsListControllerClass = Nil;
 
 #include <stdio.h>
+static const char *TEDiagFilePath(void) {
+    static char path[1024];
+    static BOOL inited = NO;
+    if (!inited) {
+        inited = YES;
+        NSString *p = [NSTemporaryDirectory() stringByAppendingPathComponent:@"te_diag.txt"];
+        strncpy(path, [p fileSystemRepresentation], sizeof(path) - 1);
+        path[sizeof(path) - 1] = '\0';
+    }
+    return path;
+}
+
 static void TEDumpSpecDiag(id spec, const char *tag) {
-    FILE *fp = fopen("/tmp/te_diag.txt", "a");
+    FILE *fp = fopen(TEDiagFilePath(), "a");
     if (!fp) return;
     fprintf(fp, "=== %s class=%s ===\n", tag, spec ? class_getName([spec class]) : "nil");
     if (!spec) { fclose(fp); return; }
@@ -1010,7 +1022,7 @@ static id TECreateAppsFolderSpecifierFrom(NSArray *thirdParty) {
 
     UIImage *folderIcon = TEAppSettingsFolderIcon();
     {
-        FILE *fp = fopen("/tmp/te_diag.txt", "a");
+        FILE *fp = fopen(TEDiagFilePath(), "a");
         if (fp) {
             fprintf(fp, "folderIcon=%s exists=%d\n", folderIcon ? [[folderIcon description] UTF8String] : "nil",
                     folderIcon ? 1 : 0);
