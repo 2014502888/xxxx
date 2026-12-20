@@ -137,13 +137,40 @@ static void TESimulateLockButton(void) {
     }
 }
 
+static BOOL TEBacklightScreenIsOn(void) {
+    Class cls = objc_getClass("SBBacklightController");
+    if (!cls) return NO;
+    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+    if (![cls respondsToSelector:sharedSel]) return NO;
+    id controller = ((id (*)(id, SEL))objc_msgSend)((id)cls, sharedSel);
+    SEL onSel = NSSelectorFromString(@"screenIsOn");
+    if (controller && [controller respondsToSelector:onSel]) {
+        return ((BOOL (*)(id, SEL))objc_msgSend)(controller, onSel);
+    }
+    return NO;
+}
+
 static void TETurnScreenOff(void);
 
 static void TELockDevice(void) {
+    UIApplication *app = [UIApplication sharedApplication];
+    SEL simSel = NSSelectorFromString(@"_simulateLockButtonPress");
+    if ([app respondsToSelector:simSel]) {
+        TELog(@"[ToneEnhance] TELockDevice using _simulateLockButtonPress on %@ screenOnBefore=%d",
+              NSStringFromClass([app class]), TEBacklightScreenIsOn());
+        ((void (*)(id, SEL))objc_msgSend)(app, simSel);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            TELog(@"[ToneEnhance] after _simulateLockButtonPress locked=%d screenOn=%d",
+                  TEIsLocked(), TEBacklightScreenIsOn());
+        });
+        return;
+    }
+
     id mgr = TELockScreenManager();
     SEL lockSel = NSSelectorFromString(@"lockUIFromSource:withOptions:");
     BOOL responds = (mgr && [mgr respondsToSelector:lockSel]);
-    TELog(@"[ToneEnhance] TELockDevice mgr=%@ responds=%d", mgr, responds);
+    TELog(@"[ToneEnhance] TELockDevice mgr=%@ responds=%d no _simulateLockButtonPress", mgr, responds);
     if (responds) {
         ((void (*)(id, SEL, long, id))objc_msgSend)(mgr, lockSel, 1, nil);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
@@ -414,6 +441,53 @@ static void TEHookTakeScreenshotOnScreenshotClasses(void) {
     free(classes);
 }
 
+static void TEDumpShotRelatedClasses(void) {
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return;
+    Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
+    if (!classes) return;
+    count = objc_getClassList(classes, count);
+    NSMutableString *names = [NSMutableString string];
+
+    for (int i = 0; i < count; i++) {
+        Class cls = classes[i];
+        const char *name = class_getName(cls);
+        if (!name) continue;
+        BOOL relevant = strstr(name, "Screenshot") || strstr(name, "ScreenShot") ||
+                        strstr(name, "ScreenFlash") || strstr(name, "Shotter");
+        if (!relevant) continue;
+        [names appendFormat:@"%s ", name];
+
+        unsigned int mcount = 0;
+        Method *methods = class_copyMethodList(cls, &mcount);
+        NSMutableString *mout = [NSMutableString string];
+        for (unsigned int j = 0; j < mcount; j++) {
+            const char *mname = sel_getName(method_getName(methods[j]));
+            if (!mname) continue;
+            BOOL allMethods = strstr(name, "ScreenFlash") != NULL;
+            if (allMethods || strstr(mname, "ound") || strstr(mname, "lay") ||
+                strstr(mname, "lash") || strstr(mname, "hoot") || strstr(mname, "hot") ||
+                strstr(mname, "apture") || strstr(mname, "ave") || strstr(mname, "ake")) {
+                [mout appendFormat:@"%s ", mname];
+            }
+        }
+        if (methods) free(methods);
+
+        unsigned int icount = 0;
+        Ivar *ivars = class_copyIvarList(cls, &icount);
+        NSMutableString *iout = [NSMutableString string];
+        for (unsigned int j = 0; j < icount; j++) {
+            const char *iname = ivar_getName(ivars[j]);
+            const char *itype = ivar_getTypeEncoding(ivars[j]);
+            [iout appendFormat:@"%s(%s) ", iname ?: "?", itype ?: "?"];
+        }
+        if (ivars) free(ivars);
+        TELog(@"[ToneEnhance] SHOTCLASS %s methods=[%@] ivars=[%@]", name, mout, iout);
+    }
+    TELog(@"[ToneEnhance] SHOTCLASS names: %@", names);
+    free(classes);
+}
+
 #pragma mark - 手势：双击锁屏 / 点击翻页点锁屏
 
 static UIView *TEFindViewInHierarchy(UIView *root, NSArray<NSString *> *needles, NSInteger depth); // forward
@@ -662,6 +736,7 @@ static void TERetryScreenshotHooks(int stage) {
     BOOL h3 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashColor:withCompletion:"), (IMP)TEFlashColorHook);
     TEHookTakeScreenshotOnScreenshotClasses();
     TELog(@"[ToneEnhance] hook retry stage=%d newly h1=%d h2=%d h3=%d", stage, h1, h2, h3);
+    if (stage == 4) TEDumpShotRelatedClasses();
 }
 
 %ctor {
