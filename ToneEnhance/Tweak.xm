@@ -901,6 +901,113 @@ static void TEHintDidMoveToWindowHook(id self, SEL _cmd) {
 static NSArray *gTEThirdPartySpecifiers = nil;
 static Class gTEAppsListControllerClass = Nil;
 
+static NSString *TESettingsStringProperty(id spec, NSString *key) {
+    SEL propSel = NSSelectorFromString(@"propertyForKey:");
+    if (!spec || ![spec respondsToSelector:propSel]) return nil;
+    id value = ((id (*)(id, SEL, id))objc_msgSend)(spec, propSel, key);
+    return [value isKindOfClass:[NSString class]] ? (NSString *)value : nil;
+}
+
+static UIImage *TESettingsAppIconForBundleID(NSString *bundleID) {
+    if (![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) return nil;
+    Class imageCls = [UIImage class];
+    SEL iconSel = NSSelectorFromString(@"_applicationIconImageForBundleIdentifier:format:scale:");
+    if ([imageCls respondsToSelector:iconSel]) {
+        @try {
+            id image = ((id (*)(id, SEL, id, long long, double))objc_msgSend)(
+                imageCls, iconSel, bundleID, 2LL, (double)[[UIScreen mainScreen] scale]);
+            if ([image isKindOfClass:[UIImage class]]) return (UIImage *)image;
+        } @catch (__unused NSException *exception) {
+        }
+    }
+    return nil;
+}
+
+static NSString *TESettingsBundleIDFromPath(NSString *path) {
+    if (path.length == 0) return nil;
+    NSBundle *bundle = [NSBundle bundleWithPath:path];
+    if (bundle.bundleIdentifier.length > 0) return bundle.bundleIdentifier;
+    NSString *candidate = path;
+    for (int i = 0; i < 8 && candidate.length > 1; i++) {
+        if ([[candidate pathExtension] isEqualToString:@"app"]) {
+            NSBundle *appBundle = [NSBundle bundleWithPath:candidate];
+            if (appBundle.bundleIdentifier.length > 0) return appBundle.bundleIdentifier;
+            break;
+        }
+        candidate = [candidate stringByDeletingLastPathComponent];
+    }
+    return nil;
+}
+
+static UIImage *TESettingsIconForSpecifier(id spec) {
+    if (!spec) return nil;
+    SEL propSel = NSSelectorFromString(@"propertyForKey:");
+    if ([spec respondsToSelector:propSel]) {
+        for (NSString *key in @[@"icon", @"iconImage"]) {
+            id value = ((id (*)(id, SEL, id))objc_msgSend)(spec, propSel, key);
+            if ([value isKindOfClass:[UIImage class]]) return (UIImage *)value;
+        }
+    }
+
+    for (NSString *key in @[@"id", @"bundleIdentifier", @"applicationBundleIdentifier", @"bundleID", @"bundle"]) {
+        NSString *value = TESettingsStringProperty(spec, key);
+        if (value.length == 0) continue;
+        NSArray *candidates = nil;
+        if ([value rangeOfString:@"/"].location != NSNotFound) {
+            NSString *bundleID = TESettingsBundleIDFromPath(value);
+            candidates = bundleID ? @[bundleID] : @[];
+        } else if ([value rangeOfString:@"."].location != NSNotFound) {
+            candidates = @[value];
+        }
+        for (NSString *bundleID in candidates) {
+            UIImage *icon = TESettingsAppIconForBundleID(bundleID);
+            if (icon) return icon;
+        }
+    }
+    return nil;
+}
+
+static void TESettingsEnsureThirdPartyIcons(NSArray *specs) {
+    if (![specs isKindOfClass:[NSArray class]]) return;
+    SEL setPropSel = NSSelectorFromString(@"setProperty:forKey:");
+    SEL cellTypeSel = NSSelectorFromString(@"cellType");
+    for (id spec in specs) {
+        if (![spec isKindOfClass:[NSObject class]]) continue;
+        if ([spec respondsToSelector:cellTypeSel]) {
+            long long ct = ((long long (*)(id, SEL))objc_msgSend)(spec, cellTypeSel);
+            if (ct == 0) continue; // group
+        }
+        if (![spec respondsToSelector:setPropSel]) continue;
+        UIImage *icon = TESettingsIconForSpecifier(spec);
+        if (!icon) continue;
+        ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, icon, @"icon");
+        ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, icon, @"iconImage");
+    }
+}
+
+static UIImage *TEAppSettingsFolderIcon(void) {
+    static UIImage *gIcon = nil;
+    static BOOL gTried = NO;
+    if (!gTried) {
+        gTried = YES;
+        NSArray *iconPaths = @[
+            @"/Library/PreferenceLoader/Preferences/ToneEnhanceAppSettingsIcon@3x.png",
+            @"/var/jb/Library/PreferenceLoader/Preferences/ToneEnhanceAppSettingsIcon@3x.png",
+            @"/private/var/jb/Library/PreferenceLoader/Preferences/ToneEnhanceAppSettingsIcon@3x.png"
+        ];
+        for (NSString *path in iconPaths) {
+            UIImage *raw = [UIImage imageWithContentsOfFile:path];
+            if (!raw) continue;
+            if (raw.scale != 3.0) {
+                raw = [UIImage imageWithCGImage:raw.CGImage scale:3.0 orientation:raw.imageOrientation];
+            }
+            gIcon = [raw retain];
+            break;
+        }
+    }
+    return gIcon;
+}
+
 static id TESettingsAppsListSpecifiersHook(id self, SEL _cmd) {
     (void)_cmd;
     if ([self isKindOfClass:[UIViewController class]]) {
@@ -911,6 +1018,7 @@ static id TESettingsAppsListSpecifiersHook(id self, SEL _cmd) {
     @synchronized((id)objc_getClass("PSSpecifier")) {
         specs = gTEThirdPartySpecifiers ? [[gTEThirdPartySpecifiers retain] autorelease] : [NSArray array];
     }
+    TESettingsEnsureThirdPartyIcons(specs);
     // PSListController 内部表格数据源直接读取 _specifiers ivar；只重写 specifiers 方法而不写回 ivar 会显示空白页。
     Class psListCls = objc_getClass("PSListController");
     Ivar specsIvar = psListCls ? class_getInstanceVariable(psListCls, "_specifiers") : NULL;
@@ -965,6 +1073,11 @@ static id TECreateAppsFolderSpecifierFrom(NSArray *thirdParty) {
     if ([spec respondsToSelector:setPropSel]) {
         ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, @"应用设置", @"label");
         ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, @"TEAppsSettingsEntry", @"id");
+        UIImage *folderIcon = TEAppSettingsFolderIcon();
+        if (folderIcon) {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, folderIcon, @"icon");
+            ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, folderIcon, @"iconImage");
+        }
     }
     return spec;
 }

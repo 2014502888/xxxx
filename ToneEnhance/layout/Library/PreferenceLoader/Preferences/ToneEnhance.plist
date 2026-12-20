@@ -8,6 +8,8 @@
 		<string>PSLinkCell</string>
 		<key>detail</key>
 		<string>PSListController</string>
+		<key>icon</key>
+		<string>ToneEnhanceIcon@3x.png</string>
 		<key>label</key>
 		<string>系统增强</string>
 	</dict>
