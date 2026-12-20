@@ -907,8 +907,12 @@ static id TESettingsAppsListSpecifiersHook(id self, SEL _cmd) {
         UIViewController *vc = (UIViewController *)self;
         if (![[vc title] isEqualToString:@"应用设置"]) vc.title = @"应用设置";
     }
+    id specs = nil;
+    @synchronized((id)objc_getClass("PSSpecifier")) {
+        specs = gTEThirdPartySpecifiers ? [[gTEThirdPartySpecifiers retain] autorelease] : [NSArray array];
+    }
     // 返回 retain/autorelease 后的数组，避免 PSListController 持有后我们缓存的数组被提前释放。
-    return gTEThirdPartySpecifiers ? [[gTEThirdPartySpecifiers retain] autorelease] : [NSArray array];
+    return specs;
 }
 
 static Class TETeAppsListControllerClass(void) {
@@ -931,92 +935,100 @@ static Class TETeAppsListControllerClass(void) {
     return cls;
 }
 
-static id TECreateAppsFolderSpecifier(void) {
-    Class specCls = objc_getClass("PSSpecifier");
+static id TECreateAppsFolderSpecifierFrom(NSArray *thirdParty) {
     Class listCls = TETeAppsListControllerClass();
-    if (!specCls || !listCls) return nil;
+    if (!listCls) return nil;
 
-    SEL createSel = NSSelectorFromString(@"preferenceSpecifierNamed:target:set:get:detail:cell:edit:");
-    if (![(id)specCls respondsToSelector:createSel]) return nil;
+    Class specCls = objc_getClass("PSSpecifier");
+    if (!specCls) return nil;
 
-    id spec = ((id (*)(id, SEL, id, id, SEL, SEL, Class, long long, Class))objc_msgSend)(
-        (id)specCls, createSel, @"应用设置", nil, (SEL)0, (SEL)0, listCls, 1LL, Nil);
+    // 优先复制系统已经生成好的一个第三方 App specifier 作为模板，保留合法的 cellType 等字段；
+    // 再把显示名、id、点击目标控制器改成我们的“应用设置”入口。
+    id baseSpec = nil;
+    SEL cellTypeSel = NSSelectorFromString(@"cellType");
+    for (id candidate in thirdParty) {
+        if (![candidate isKindOfClass:NSObject.class]) continue;
+        if ([candidate respondsToSelector:cellTypeSel]) {
+            long long ct = ((long long (*)(id, SEL))objc_msgSend)(candidate, cellTypeSel);
+            if (ct == 0) continue; // group specifier
+        }
+        baseSpec = candidate;
+        break;
+    }
+    if (!baseSpec) baseSpec = [thirdParty firstObject];
+
+    id spec = nil;
+    SEL cloneSel = NSSelectorFromString(@"specifierWithSpecifier:");
+    if (baseSpec && [(id)specCls respondsToSelector:cloneSel]) {
+        spec = ((id (*)(id, SEL, id))objc_msgSend)((id)specCls, cloneSel, baseSpec);
+    }
+    if (!spec) {
+        SEL createSel = NSSelectorFromString(@"preferenceSpecifierNamed:target:set:get:detail:cell:edit:");
+        if (![(id)specCls respondsToSelector:createSel]) return nil;
+        spec = ((id (*)(id, SEL, id, id, SEL, SEL, Class, long long, Class))objc_msgSend)(
+            (id)specCls, createSel, @"应用设置", nil, (SEL)0, (SEL)0, listCls, 1LL, Nil);
+    }
     if (!spec) return nil;
 
+    SEL setNameSel = NSSelectorFromString(@"setName:");
+    if ([spec respondsToSelector:setNameSel]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(spec, setNameSel, @"应用设置");
+    }
+    SEL setDetailSel = NSSelectorFromString(@"setDetailControllerClass:");
+    if ([spec respondsToSelector:setDetailSel]) {
+        ((void (*)(id, SEL, Class))objc_msgSend)(spec, setDetailSel, listCls);
+    }
     SEL setPropSel = NSSelectorFromString(@"setProperty:forKey:");
     if ([spec respondsToSelector:setPropSel]) {
+        ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, @"应用设置", @"label");
         ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, @"TEAppsSettingsEntry", @"id");
+        // 不沿用被复制 App 的图标，保持普通设置入口样式。
+        ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, nil, @"icon");
+        ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, nil, @"iconImage");
     }
     return spec;
 }
 
-// 不再改系统的第三方加载 completion，避免扰动异步加载与回调生命周期。
-// 等系统把真实第三方 specifier 正常加载进 _thirdPartySpecifiers 后，在顶层 specifiers
-// 返回时缓存它们，并把列表中的第三方项原地折叠成唯一一行“应用设置”。
-static id TESettingsPrefsSpecifiersHook(id self, SEL _cmd) {
+// 保持系统原有的异步加载与回调时序：原实现拿到第三方列表后，我们在回调里同步缓存真实列表，
+// 并把回调参数替换为单行“应用设置”，绝不 dispatch 到后续 runloop 再回调，避免设置 App 崩溃。
+static void TESettingsLoadThirdPartyHook(id self, SEL _cmd, id completion) {
+    if (!TEPrefBool(kHideSettingsAppListKey, YES)) {
+        IMP orig = TEOriginalIMPFor(self, _cmd);
+        if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, completion);
+        return;
+    }
+
     IMP orig = TEOriginalIMPFor(self, _cmd);
-    id resultObj = orig ? ((id (*)(id, SEL))orig)(self, _cmd) : nil;
-    if (!TEPrefBool(kHideSettingsAppListKey, YES)) return resultObj;
-    if (![resultObj isKindOfClass:[NSArray class]]) return resultObj;
-
-    id tpObj = nil;
-    SEL propSel = NSSelectorFromString(@"_thirdPartySpecifiers");
-    if ([self respondsToSelector:propSel]) {
-        tpObj = ((id (*)(id, SEL))objc_msgSend)(self, propSel);
-    }
-    if (![tpObj isKindOfClass:[NSArray class]]) {
-        SEL valueSel = NSSelectorFromString(@"valueForKey:");
-        if ([self respondsToSelector:valueSel]) {
-            @try {
-                tpObj = ((id (*)(id, SEL, id))objc_msgSend)(self, valueSel, @"_thirdPartySpecifiers");
-            } @catch (__unused NSException *exception) {
-                tpObj = nil;
-            }
+    if (!orig) {
+        if (completion) {
+            void (^done)(id, id) = (void (^)(id, id))completion;
+            done(@[], @{});
         }
-    }
-    if (![tpObj isKindOfClass:[NSArray class]] || [(NSArray *)tpObj count] == 0) {
-        return resultObj;
+        return;
     }
 
-    NSArray *thirdParty = (NSArray *)tpObj;
-    [gTEThirdPartySpecifiers release];
-    gTEThirdPartySpecifiers = [thirdParty copy];
+    void (^done)(id, id) = nil;
+    if (completion) done = (void (^)(id, id))[completion copy];
+    void (^wrapper)(id, id) = ^(id specs, id moved) {
+        NSArray *specsArray = [specs isKindOfClass:[NSArray class]] ? (NSArray *)specs : nil;
+        NSArray *specsCopy = specsArray ? [specsArray copy] : nil;
+        @synchronized((id)objc_getClass("PSSpecifier")) {
+            [gTEThirdPartySpecifiers release];
+            gTEThirdPartySpecifiers = specsCopy;
+        }
 
-    NSArray *result = (NSArray *)resultObj;
-    NSMutableArray *filtered = [NSMutableArray arrayWithCapacity:[result count]];
-    id folder = TECreateAppsFolderSpecifier();
-    BOOL inserted = NO;
-    SEL propForKeySel = NSSelectorFromString(@"propertyForKey:");
-    for (id spec in result) {
-        BOOL isThirdParty = ([thirdParty indexOfObjectIdenticalTo:spec] != NSNotFound);
-        if (!isThirdParty) {
-            isThirdParty = ([thirdParty containsObject:spec] ||
-                            [thirdParty indexOfObject:spec] != NSNotFound);
+        id folder = (specsCopy && [specsCopy count] > 0)
+                        ? TECreateAppsFolderSpecifierFrom(specsCopy)
+                        : nil;
+        NSArray *out = folder ? [NSArray arrayWithObject:folder] : [NSArray array];
+        if (done) {
+            done(out, moved ?: @{});
         }
-        if (!isThirdParty && [spec respondsToSelector:propForKeySel]) {
-            id specID = ((id (*)(id, SEL, id))objc_msgSend)(spec, propForKeySel, @"id");
-            if ([specID isKindOfClass:[NSString class]] && [(NSString *)specID length] > 0) {
-                for (id tpSpec in thirdParty) {
-                    if (![tpSpec respondsToSelector:propForKeySel]) continue;
-                    id tpID = ((id (*)(id, SEL, id))objc_msgSend)(tpSpec, propForKeySel, @"id");
-                    if ([tpID isKindOfClass:[NSString class]] && [tpID isEqualToString:specID]) {
-                        isThirdParty = YES;
-                        break;
-                    }
-                }
-            }
-        }
-        if (isThirdParty) {
-            if (!inserted && folder) {
-                [filtered addObject:folder];
-                inserted = YES;
-            }
-        } else {
-            [filtered addObject:spec];
-        }
-    }
-    if (!inserted && folder) [filtered addObject:folder];
-    return filtered;
+    };
+    void (^wrapperCopy)(id, id) = [wrapper copy];
+    ((void (*)(id, SEL, id))orig)(self, _cmd, wrapperCopy);
+    [wrapperCopy release];
+    [done release];
 }
 
 static void TESettingsSetSeparatorStyleHook(id self, SEL _cmd, NSInteger style) {
@@ -1111,7 +1123,7 @@ static void TEInstallPreferencesHooks(void) {
             class_addMethod(psListCls, actionSel, (IMP)TERespingTappedAction, "v@:");
         }
     }
-    TEHookClassSelector("PSUIPrefsListController", "specifiers", (IMP)TESettingsPrefsSpecifiersHook);
+    TEHookClassSelector("PSUIPrefsListController", "_loadThirdPartySpecifiersWithCompletion:", (IMP)TESettingsLoadThirdPartyHook);
     TEHookClassSelector("UITableView", "setSeparatorStyle:", (IMP)TESettingsSetSeparatorStyleHook);
     TEHookClassSelector("PSListController", "setPreferenceValue:specifier:", (IMP)TEPrefsSetPreferenceValueHook);
     TEHookClassSelector("PSListController", "viewWillAppear:", (IMP)TEPrefsViewWillAppearHook);
