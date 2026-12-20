@@ -901,45 +901,42 @@ static void TEHintDidMoveToWindowHook(id self, SEL _cmd) {
 static NSArray *gTEThirdPartySpecifiers = nil;
 static Class gTEAppsListControllerClass = Nil;
 
-#include <stdio.h>
-static const char *TEDiagFilePath(void) {
-    static char path[1024];
-    static BOOL inited = NO;
-    if (!inited) {
-        inited = YES;
-        NSString *p = [NSTemporaryDirectory() stringByAppendingPathComponent:@"te_diag.txt"];
-        strncpy(path, [p fileSystemRepresentation], sizeof(path) - 1);
-        path[sizeof(path) - 1] = '\0';
-    }
-    return path;
+static void TEDiagAppend(NSString *text) {
+    if (!text) return;
+    NSUserDefaults *diag = [[NSUserDefaults alloc] initWithSuiteName:@"com.chinapost.toneenhance.diag"];
+    if (!diag) return;
+    NSString *old = [diag stringForKey:@"log"];
+    NSString *combined = old ? [old stringByAppendingString:text] : text;
+    [diag setObject:combined forKey:@"log"];
+    [diag synchronize];
+    [diag release];
 }
 
 static void TEDumpSpecDiag(id spec, const char *tag) {
-    FILE *fp = fopen(TEDiagFilePath(), "a");
-    if (!fp) return;
-    fprintf(fp, "=== %s class=%s ===\n", tag, spec ? class_getName([spec class]) : "nil");
-    if (!spec) { fclose(fp); return; }
+    NSMutableString *out = [NSMutableString string];
+    [out appendFormat:@"=== %s class=%s ===\n", tag, spec ? class_getName([spec class]) : "nil"];
+    if (!spec) { TEDiagAppend(out); return; }
     @try {
         NSString *desc = [spec description];
-        fprintf(fp, "desc=%s\n", desc ? [desc UTF8String] : "nil");
+        [out appendFormat:@"desc=%@\n", desc ?: @"nil"];
     } @catch (__unused NSException *e) {}
     unsigned int count = 0;
     Ivar *ivars = class_copyIvarList([spec class], &count);
     for (unsigned int i = 0; i < count; i++) {
         const char *name = ivar_getName(ivars[i]);
         const char *type = ivar_getTypeEncoding(ivars[i]);
-        fprintf(fp, "ivar %s : %s", name, type);
+        [out appendFormat:@"ivar %s : %s", name, type];
         if (type && type[0] == '@') {
             id val = nil;
             @try { val = object_getIvar(spec, ivars[i]); } @catch (__unused NSException *e) {}
             NSString *vdesc = nil;
             @try { vdesc = val ? [val description] : @"nil"; } @catch (__unused NSException *e) { vdesc = @"<desc err>"; }
-            fprintf(fp, " = %s", vdesc ? [vdesc UTF8String] : "nil");
+            [out appendFormat:@" = %@", vdesc ?: @"nil"];
         }
-        fprintf(fp, "\n");
+        [out appendString:@"\n"];
     }
     if (ivars) free(ivars);
-    fclose(fp);
+    TEDiagAppend(out);
 }
 
 static UIImage *TEAppSettingsFolderIcon(void) {
@@ -1022,12 +1019,7 @@ static id TECreateAppsFolderSpecifierFrom(NSArray *thirdParty) {
 
     UIImage *folderIcon = TEAppSettingsFolderIcon();
     {
-        FILE *fp = fopen(TEDiagFilePath(), "a");
-        if (fp) {
-            fprintf(fp, "folderIcon=%s exists=%d\n", folderIcon ? [[folderIcon description] UTF8String] : "nil",
-                    folderIcon ? 1 : 0);
-            fclose(fp);
-        }
+        TEDiagAppend([NSString stringWithFormat:@"folderIcon=%@\n", folderIcon ? [folderIcon description] : @"nil"]);
         TEDumpSpecDiag([thirdParty count] > 0 ? [thirdParty objectAtIndex:0] : nil, "orig_first");
     }
 
