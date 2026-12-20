@@ -730,9 +730,57 @@ static void TEDebugDumpView(UIView *v, int depth, NSMutableString *out, int *bud
     for (UIView *sub in v.subviews) TEDebugDumpView(sub, depth + 1, out, budget);
 }
 
+static UIViewController *TEDebugFindVC(UIViewController *vc, Class cls) {
+    if (!vc) return nil;
+    if ([vc isKindOfClass:cls]) return vc;
+    for (UIViewController *c in vc.childViewControllers) {
+        UIViewController *r = TEDebugFindVC(c, cls);
+        if (r) return r;
+    }
+    if (vc.presentedViewController) return TEDebugFindVC(vc.presentedViewController, cls);
+    return nil;
+}
+
 static void TEDebugDumpUI(void) {
     NSMutableString *out = [NSMutableString string];
     [out appendFormat:@"=== locked=%d ===\n", TEIsLocked()];
+    Class csCls = objc_getClass("CSCoverSheetViewController");
+    Class csMgrCls = objc_getClass("SBCoverSheetPresentationManager");
+    id csMgr = nil;
+    if (csMgrCls && [csMgrCls respondsToSelector:NSSelectorFromString(@"sharedInstance")]) {
+        csMgr = ((id (*)(id, SEL))objc_msgSend)((id)csMgrCls, NSSelectorFromString(@"sharedInstance"));
+    }
+    if (csMgr) {
+        BOOL mgrVisible = NO, mgrPresented = NO;
+        if ([csMgr respondsToSelector:NSSelectorFromString(@"isVisible")])
+            mgrVisible = ((BOOL (*)(id, SEL))objc_msgSend)(csMgr, NSSelectorFromString(@"isVisible"));
+        if ([csMgr respondsToSelector:NSSelectorFromString(@"isPresented")])
+            mgrPresented = ((BOOL (*)(id, SEL))objc_msgSend)(csMgr, NSSelectorFromString(@"isPresented"));
+        [out appendFormat:@"MGR visible=%d presented=%d\n", mgrVisible, mgrPresented];
+    }
+    if (csCls) {
+        for (UIWindow *w in TEAllWindows()) {
+            UIViewController *cs = TEDebugFindVC(w.rootViewController, csCls);
+            if (!cs) continue;
+            BOOL mainPage = NO, defContent = NO, passcode = NO, notifExt = NO, longLook = NO, media = NO;
+            if ([cs respondsToSelector:NSSelectorFromString(@"isMainPageVisible")])
+                mainPage = ((BOOL (*)(id, SEL))objc_msgSend)(cs, NSSelectorFromString(@"isMainPageVisible"));
+            if ([cs respondsToSelector:NSSelectorFromString(@"isLockScreenShowingDefaultContent")])
+                defContent = ((BOOL (*)(id, SEL))objc_msgSend)(cs, NSSelectorFromString(@"isLockScreenShowingDefaultContent"));
+            if ([cs respondsToSelector:NSSelectorFromString(@"isPasscodeLockVisible")])
+                passcode = ((BOOL (*)(id, SEL))objc_msgSend)(cs, NSSelectorFromString(@"isPasscodeLockVisible"));
+            if ([cs respondsToSelector:NSSelectorFromString(@"isNotificationContentExtensionVisible:")]) {
+                // 有参数，跳过
+            }
+            if ([cs respondsToSelector:NSSelectorFromString(@"isPresentingNotificationInLongLook")])
+                longLook = ((BOOL (*)(id, SEL))objc_msgSend)(cs, NSSelectorFromString(@"isPresentingNotificationInLongLook"));
+            if ([cs respondsToSelector:NSSelectorFromString(@"isShowingMediaControls")])
+                media = ((BOOL (*)(id, SEL))objc_msgSend)(cs, NSSelectorFromString(@"isShowingMediaControls"));
+            [out appendFormat:@"CS mainPage=%d defaultContent=%d passcode=%d longLook=%d media=%d\n",
+                mainPage, defContent, passcode, longLook, media];
+            break;
+        }
+    }
     for (UIWindow *w in TEAllWindows()) {
         [out appendFormat:@"WIN %s level=%.0f hidden=%d alpha=%.2f bounds=%@\n",
             class_getName([w class]), w.windowLevel, w.hidden, w.alpha,
