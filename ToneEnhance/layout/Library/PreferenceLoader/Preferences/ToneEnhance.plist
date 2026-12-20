@@ -267,7 +267,7 @@
 			<key>label</key>
 			<string>横条与文件夹</string>
 			<key>footerText</key>
-			<string>隐藏底部横条后默认保留系统“游戏模式”的二次确认保护：第一次从底部上滑不会退出当前 App，第二次上滑才会返回桌面（可在下方单独关闭）。以上功能修改后建议注销 SpringBoard 生效。</string>
+			<string>隐藏底部横条只隐藏视觉显示，不改动手势逻辑；是否需要二次上滑确认完全由系统原生机制和 App 自身申请决定。以上功能修改后建议注销 SpringBoard 生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -280,18 +280,6 @@
 			<string>hideHomeBar</string>
 			<key>label</key>
 			<string>隐藏底部横条（Home 指示条）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.chinapost.toneenhance</string>
-			<key>key</key>
-			<string>homeBarEdgeProtect</string>
-			<key>label</key>
-			<string>底部横条手势保护（上滑两次退出）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
