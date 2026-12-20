@@ -123,6 +123,7 @@ static void TESimulateLockButton(void) {
 static void TELockDevice(void) {
     id mgr = TELockScreenManager();
     SEL lockSel = NSSelectorFromString(@"lockUIFromSource:withOptions:");
+    NSLog(@"[ToneEnhance] TELockDevice mgr=%@ responds=%d", mgr, (mgr && [mgr respondsToSelector:lockSel]));
     if (mgr && [mgr respondsToSelector:lockSel]) {
         ((void (*)(id, SEL, long, id))objc_msgSend)(mgr, lockSel, 1, nil);
         return;
@@ -358,7 +359,7 @@ static BOOL TEHitIsBlockedForDoubleTap(UIView *hit, BOOL locked) {
 
     NSArray<NSString *> *common = @[@"IconView", @"Dock", @"Button", @"Slider",
                                     @"Switcher", @"Spotlight", @"ControlCenter",
-                                    @"NotificationCenter", @"Folder"];
+                                    @"NotificationCenter"];
     if (TEViewChainContainsBlocked(hit, common)) return YES;
 
     if (!locked) {
@@ -382,6 +383,12 @@ static void TEHandleDoubleTap(UITapGestureRecognizer *recognizer) {
     UIView *hit = [window hitTest:point withEvent:nil];
 
     BOOL locked = TEIsLocked();
+    NSMutableString *chain = [NSMutableString string];
+    int depth = 0;
+    for (UIView *v = hit; v && depth < 8; v = v.superview, depth++) {
+        [chain appendFormat:@"%@ > ", NSStringFromClass([v class])];
+    }
+    NSLog(@"[ToneEnhance] doubleTap locked=%d point=%@ hitChain=%@", locked, NSStringFromCGPoint(point), chain);
     if (locked) {
         if (!TEPrefBool(kDoubleLockKey, YES)) return;
         if (TEHitIsBlockedForDoubleTap(hit, YES)) return;
@@ -402,9 +409,11 @@ static void TEHandleSingleTap(UITapGestureRecognizer *recognizer) {
     if (!window) return;
 
     CGPoint point = [recognizer locationInView:window];
-    if (!CGRectContainsPoint(TEPageDotRegion(window), point)) return;
+    CGRect region = TEPageDotRegion(window);
+    if (!CGRectContainsPoint(region, point)) return;
 
     UIView *hit = [window hitTest:point withEvent:nil];
+    NSLog(@"[ToneEnhance] singleTap inPageRegion point=%@ region=%@ hit=%@", NSStringFromCGPoint(point), NSStringFromCGRect(region), NSStringFromClass([hit class]));
     if (TEHitIsDockOrIconOrControl(hit, YES)) return;
 
     TELockDevice();
@@ -448,6 +457,7 @@ static void TEAttachGesturesToWindow(UIWindow *window) {
         gGestureDelegate = [[TEGestureDelegate alloc] init];
     }
     objc_setAssociatedObject(window, &kTEAttachedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSLog(@"[ToneEnhance] attach gestures to %@ bounds=%@", NSStringFromClass([window class]), NSStringFromCGRect(window.bounds));
 
     UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:gGestureDelegate
                                                                                action:@selector(handleDoubleTap:)];
@@ -471,7 +481,9 @@ static void TEAttachGesturesToWindow(UIWindow *window) {
 }
 
 static void TESetupGesturesNow(void) {
-    for (UIWindow *window in TEAllWindows()) {
+    NSArray<UIWindow *> *windows = TEAllWindows();
+    NSLog(@"[ToneEnhance] TEAllWindows count=%lu", (unsigned long)windows.count);
+    for (UIWindow *window in windows) {
         TEAttachGesturesToWindow(window);
     }
 }
@@ -504,10 +516,11 @@ static void TEInstallGestureObservers(void) {
 
 %ctor {
     @autoreleasepool {
-        TEHookSelectorAllClasses(NSSelectorFromString(@"playScreenshotSound"), (IMP)TEPlayScreenshotSoundHook);
-        TEHookSelectorAllClasses(NSSelectorFromString(@"flashWhiteWithCompletion:"), (IMP)TEFlashWhiteHook);
-        TEHookSelectorAllClasses(NSSelectorFromString(@"flashColor:withCompletion:"), (IMP)TEFlashColorHook);
+        BOOL h1 = TEHookSelectorAllClasses(NSSelectorFromString(@"playScreenshotSound"), (IMP)TEPlayScreenshotSoundHook);
+        BOOL h2 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashWhiteWithCompletion:"), (IMP)TEFlashWhiteHook);
+        BOOL h3 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashColor:withCompletion:"), (IMP)TEFlashColorHook);
         TEHookTakeScreenshotOnScreenshotClasses();
+        NSLog(@"[ToneEnhance] ctor loaded h1=%d h2=%d h3=%d", h1, h2, h3);
         TEInstallGestureObservers();
     }
 }
