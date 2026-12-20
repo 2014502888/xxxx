@@ -944,20 +944,28 @@ static UIImage *TEAppSettingsFolderIcon(void) {
     static BOOL gTried = NO;
     if (!gTried) {
         gTried = YES;
+        NSMutableString *dbg = [NSMutableString string];
         NSArray *iconPaths = @[
             @"/Library/PreferenceLoader/Preferences/ToneEnhanceAppSettingsIcon@3x.png",
             @"/var/jb/Library/PreferenceLoader/Preferences/ToneEnhanceAppSettingsIcon@3x.png",
             @"/private/var/jb/Library/PreferenceLoader/Preferences/ToneEnhanceAppSettingsIcon@3x.png"
         ];
         for (NSString *path in iconPaths) {
+            BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:path];
+            NSData *data = [NSData dataWithContentsOfFile:path];
             UIImage *raw = [UIImage imageWithContentsOfFile:path];
+            [dbg appendFormat:@"path=%@ exists=%d dataLen=%lu raw=%@\n", path, exists ? 1 : 0,
+                              (unsigned long)[data length], raw ? [raw description] : @"nil"];
             if (!raw) continue;
             if (raw.scale != 3.0) {
                 raw = [UIImage imageWithCGImage:raw.CGImage scale:3.0 orientation:raw.imageOrientation];
             }
+            [dbg appendFormat:@"scaled=%@ size=%@\n", raw ? [raw description] : @"nil",
+                              raw ? NSStringFromCGSize(raw.size) : @"nil"];
             gIcon = [raw retain];
             break;
         }
+        TEDiagAppend(dbg);
     }
     return gIcon;
 }
