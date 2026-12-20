@@ -741,6 +741,18 @@ static UIViewController *TEDebugFindVC(UIViewController *vc, Class cls) {
     return nil;
 }
 
+static void TEDebugDumpHitChainAtPoint(UIWindow *w, CGPoint pt, NSMutableString *out) {
+    UIView *hit = [w hitTest:pt withEvent:nil];
+    [out appendFormat:@"HIT %s @(%.0f,%.0f): %s", class_getName([w class]), pt.x, pt.y,
+        hit ? class_getName([hit class]) : "(nil)"];
+    if (hit) {
+        for (UIView *v = hit.superview; v && [v isKindOfClass:[UIView class]]; v = v.superview) {
+            [out appendFormat:@" <- %s", class_getName([v class])];
+        }
+    }
+    [out appendString:@"\n"];
+}
+
 static void TEDebugDumpUI(void) {
     NSMutableString *out = [NSMutableString string];
     [out appendFormat:@"=== locked=%d ===\n", TEIsLocked()];
@@ -776,6 +788,13 @@ static void TEDebugDumpUI(void) {
             [out appendFormat:@"CS mainPage=%d defaultContent=%d passcode=%d longLook=%d media=%d\n",
                 mainPage, defContent, passcode, longLook, media];
             break;
+        }
+    }
+    for (UIWindow *w in TEAllWindows()) {
+        if (!w.hidden && w.bounds.size.width >= 400) {
+            TEDebugDumpHitChainAtPoint(w, CGPointMake(214, 650), out);
+            TEDebugDumpHitChainAtPoint(w, CGPointMake(214, 400), out);
+            TEDebugDumpHitChainAtPoint(w, CGPointMake(214, 200), out);
         }
     }
     for (UIWindow *w in TEAllWindows()) {
