@@ -1,35 +1,1206 @@
-#import <Foundation/Foundation.h>
+// 系统增强 (ToneEnhance)
+// 适配：iPhone 13 Pro Max / iOS 15.0.2 / Dopamine RootHide
+// 功能：
+//   1) 截图：无预览、无声音、无闪屏，仅震动提示（5~10 档强度可调）
+//   2) 桌面双击空白处锁屏（可单独关闭）
+//   3) 锁屏界面 / 通知中心双击空白处息屏（子开关）
+//   4) 点击桌面底部翻页点区域锁屏（翻页点隐藏时也生效）
+
+#import <UIKit/UIKit.h>
+#import <AudioToolbox/AudioToolbox.h>
 #import <objc/runtime.h>
-static void W(NSString *name, NSString *text) {
-    NSString *p = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
-    [text writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    const char *td = getenv("TMPDIR");
-    if (td) { FILE *f = fopen([[NSString stringWithFormat:@"%s/raw_%@", td, name] UTF8String], "w"); if (f) { fputs([text UTF8String], f); fclose(f); } }
+#import <objc/message.h>
+#import <dispatch/dispatch.h>
+#import <string.h>
+#import <math.h>
+#import <notify.h>
+
+extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
+
+static void TEPLog(const char *msg) {
+    NSString *p = [NSTemporaryDirectory() stringByAppendingPathComponent:@"tone_p8.txt"];
+    const char *cp = p.UTF8String;
+    FILE *f = fopen(cp, "a");
+    if (f) { fputs(msg, f); fputc('\n', f); fclose(f); }
 }
-static void Dump(NSMutableString *out, NSString *clsName, NSArray *sels) {
-    Class cls = NSClassFromString(clsName);
-    [out appendFormat:@"\nCLASS %@ -> %p\n", clsName, cls];
-    if (!cls) return;
-    for (NSString *s in sels) {
-        SEL sel = NSSelectorFromString(s);
-        Method m = class_getInstanceMethod(cls, sel);
-        [out appendFormat:@"  %@ => m=%p type=%s\n", s, m, m ? method_getTypeEncoding(m) : "(none)"];
-        Class sup = class_getSuperclass(cls);
-        Method sm = sup ? class_getInstanceMethod(sup, sel) : NULL;
-        [out appendFormat:@"      super=%s type=%s implSame=%d\n", sup ? class_getName(sup) : "-", sm ? method_getTypeEncoding(sm) : "(none)", (m && sm) ? (method_getImplementation(m)==method_getImplementation(sm)) : -1];
+
+static NSString * const kTEPrefsDomain = @"com.chinapost.toneenhance";
+static NSString * const kShotKey         = @"shotEnhance";
+static NSString * const kDoubleHomeKey   = @"doubleTapLockHome";
+static NSString * const kDoubleLockKey   = @"doubleTapLockScreen";
+static NSString * const kPageDotKey      = @"pageDotTapLock";
+static NSString * const kVibrationKey    = @"shotVibrationLevel";
+
+#pragma mark - 偏好读取
+
+static BOOL TEPrefBool(NSString *key, BOOL defaultValue) {
+    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                        (__bridge CFStringRef)kTEPrefsDomain);
+    if (!value) return defaultValue;
+
+    BOOL result = defaultValue;
+    CFTypeID type = CFGetTypeID(value);
+    if (type == CFBooleanGetTypeID()) {
+        result = CFBooleanGetValue((CFBooleanRef)value);
+    } else if (type == CFNumberGetTypeID()) {
+        int n = 0;
+        if (CFNumberGetValue((CFNumberRef)value, kCFNumberIntType, &n)) result = (n != 0);
+    }
+    CFRelease(value);
+    return result;
+}
+
+static int TEPrefInt(NSString *key, int defaultValue) {
+    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                        (__bridge CFStringRef)kTEPrefsDomain);
+    if (!value) return defaultValue;
+
+    int result = defaultValue;
+    CFTypeID type = CFGetTypeID(value);
+    if (type == CFNumberGetTypeID()) {
+        double d = (double)defaultValue;
+        if (CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &d)) {
+            result = (int)llround(d); // 滑块可能写入 3.6 之类的小数，按最接近的档位取整
+        }
+    } else if (type == CFBooleanGetTypeID()) {
+        result = CFBooleanGetValue((CFBooleanRef)value) ? 1 : 0;
+    } else if (type == CFStringGetTypeID()) {
+        result = [(__bridge NSString *)value intValue];
+    }
+    CFRelease(value);
+    return result;
+}
+
+#pragma mark - 通用工具
+
+static BOOL TEViewClassNameContains(UIView *view, NSString *needle) {
+    if (!view || needle.length == 0) return NO;
+    const char *name = class_getName([view class]);
+    if (!name) return NO;
+    return strstr(name, needle.UTF8String) != NULL;
+}
+
+static BOOL TEViewChainContainsBlocked(UIView *hit, NSArray<NSString *> *needles) {
+    for (UIView *v = hit; v && [v isKindOfClass:[UIView class]]; v = v.superview) {
+        for (NSString *needle in needles) {
+            if (TEViewClassNameContains(v, needle)) return YES;
+        }
+    }
+    return NO;
+}
+
+static UIView *TEFindViewInHierarchy(UIView *root, NSArray<NSString *> *needles, NSInteger depth) {
+    if (!root || depth > 14) return nil;
+    for (NSString *needle in needles) {
+        if (TEViewClassNameContains(root, needle)) return root;
+    }
+    for (UIView *sub in root.subviews) {
+        UIView *found = TEFindViewInHierarchy(sub, needles, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static NSArray<UIWindow *> *TEAllWindows(void) {
+    UIApplication *app = [UIApplication sharedApplication];
+    SEL windowsSel = NSSelectorFromString(@"windows");
+    if ([app respondsToSelector:windowsSel]) {
+        NSArray *windows = ((NSArray *(*)(id, SEL))objc_msgSend)(app, windowsSel);
+        if (windows.count > 0) return windows;
+    }
+    NSMutableArray<UIWindow *> *result = [NSMutableArray array];
+    for (UIScene *scene in app.connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]]) {
+            [result addObjectsFromArray:((UIWindowScene *)scene).windows];
+        }
+    }
+    return result;
+}
+
+#pragma mark - 锁屏 / 息屏
+
+static id TELockScreenManager(void) {
+    Class cls = objc_getClass("SBLockScreenManager");
+    if (!cls) return nil;
+    SEL sel = NSSelectorFromString(@"sharedInstance");
+    if ([cls respondsToSelector:sel]) {
+        return ((id (*)(id, SEL))objc_msgSend)((id)cls, sel);
+    }
+    return nil;
+}
+
+static BOOL TEIsLocked(void) {
+    id mgr = TELockScreenManager();
+    if (!mgr) return NO;
+    SEL sel = NSSelectorFromString(@"isUILocked");
+    if ([mgr respondsToSelector:sel]) {
+        return ((BOOL (*)(id, SEL))objc_msgSend)(mgr, sel);
+    }
+    return NO;
+}
+
+// iOS 15.0.2 实测：SpringBoard 的 _simulateLockButtonPress 等价于按一次侧边键，
+// 会同时完成“锁屏 + 熄屏”，桌面双击和锁屏双击都走这里。
+static void TELockDevice(void) {
+    UIApplication *app = [UIApplication sharedApplication];
+    SEL simSel = NSSelectorFromString(@"_simulateLockButtonPress");
+    if ([app respondsToSelector:simSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(app, simSel);
+        return;
+    }
+
+    id mgr = TELockScreenManager();
+    SEL lockSel = NSSelectorFromString(@"lockUIFromSource:withOptions:");
+    if (mgr && [mgr respondsToSelector:lockSel]) {
+        ((void (*)(id, SEL, long, id))objc_msgSend)(mgr, lockSel, 1, nil);
+        return;
+    }
+
+    SEL down = NSSelectorFromString(@"_lockButtonDown:fromSource:");
+    SEL up = NSSelectorFromString(@"_lockButtonUp:fromSource:");
+    if ([app respondsToSelector:down] && [app respondsToSelector:up]) {
+        ((void (*)(id, SEL, id, long))objc_msgSend)(app, down, nil, 1);
+        ((void (*)(id, SEL, id, long))objc_msgSend)(app, up, nil, 1);
     }
 }
-%ctor {
-    NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"nil";
-    NSString *safe = [bid stringByReplacingOccurrencesOfString:@"." withString:@"_"];
-    W([NSString stringWithFormat:@"tone_p7_ctor_%@.txt", safe], [NSString stringWithFormat:@"ctor bid=%@ tmp=%@\n", bid, NSTemporaryDirectory()]);
-    if ([bid isEqualToString:@"com.apple.Preferences"]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            NSMutableString *out = [NSMutableString stringWithString:@"after 0.8s\n"];
-            Dump(out, @"PSUIPrefsListController", @[@"_loadThirdPartySpecifiersWithCompletion:"]);
-            Dump(out, @"PSListController", @[@"setPreferenceValue:specifier:"]);
-            Dump(out, @"UITableView", @[@"setSeparatorStyle:"]);
-            W(@"tone_p7_prefs.txt", out);
+
+#pragma mark - 截图：静音 / 震动 / 隐藏闪屏与预览
+
+static CFAbsoluteTime gLastShotFeedback = 0;
+static UIImpactFeedbackGenerator *gShotHeavyGen = nil;
+
+typedef void (*TEPlaySystemSoundFunc)(SystemSoundID);
+typedef void (*TEPlaySystemSoundCompletionFunc)(SystemSoundID, void (^)(void));
+static TEPlaySystemSoundFunc gOrigPlaySystemSound = NULL;
+static TEPlaySystemSoundFunc gOrigPlayAlertSound = NULL;
+static TEPlaySystemSoundCompletionFunc gOrigPlaySystemSoundCompletion = NULL;
+static TEPlaySystemSoundCompletionFunc gOrigPlayAlertSoundCompletion = NULL;
+
+static void TEShotFeedbackOnce(void); // forward
+
+// iOS 15.0.2 实测：系统截图的快门音由 SpringBoard 调 AudioServicesPlaySystemSound(1108) 播放
+static const SystemSoundID kTEScreenshotSoundID = 1108;
+
+static BOOL TEShouldBlockShotSound(SystemSoundID soundID) {
+    if (soundID != kTEScreenshotSoundID) return NO;
+    if (!TEPrefBool(kShotKey, YES)) return NO;
+    TEShotFeedbackOnce();
+    return YES;
+}
+
+static void TEHookedPlaySystemSound(SystemSoundID soundID) {
+    if (TEShouldBlockShotSound(soundID)) return;
+    if (gOrigPlaySystemSound) gOrigPlaySystemSound(soundID);
+}
+
+static void TEHookedPlayAlertSound(SystemSoundID soundID) {
+    if (TEShouldBlockShotSound(soundID)) return;
+    if (gOrigPlayAlertSound) gOrigPlayAlertSound(soundID);
+}
+
+static void TEHookedPlaySystemSoundCompletion(SystemSoundID soundID, void (^completion)(void)) {
+    if (TEShouldBlockShotSound(soundID)) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), completion);
+        return;
+    }
+    if (gOrigPlaySystemSoundCompletion) gOrigPlaySystemSoundCompletion(soundID, completion);
+}
+
+static void TEHookedPlayAlertSoundCompletion(SystemSoundID soundID, void (^completion)(void)) {
+    if (TEShouldBlockShotSound(soundID)) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), completion);
+        return;
+    }
+    if (gOrigPlayAlertSoundCompletion) gOrigPlayAlertSoundCompletion(soundID, completion);
+}
+
+static void TEInstallAudioHooks(void) {
+    if (!gOrigPlaySystemSound) {
+        MSHookFunction((void *)&AudioServicesPlaySystemSound,
+                       (void *)&TEHookedPlaySystemSound,
+                       (void **)&gOrigPlaySystemSound);
+    }
+    if (!gOrigPlayAlertSound) {
+        MSHookFunction((void *)&AudioServicesPlayAlertSound,
+                       (void *)&TEHookedPlayAlertSound,
+                       (void **)&gOrigPlayAlertSound);
+    }
+    if (!gOrigPlaySystemSoundCompletion) {
+        MSHookFunction((void *)&AudioServicesPlaySystemSoundWithCompletion,
+                       (void *)&TEHookedPlaySystemSoundCompletion,
+                       (void **)&gOrigPlaySystemSoundCompletion);
+    }
+    if (!gOrigPlayAlertSoundCompletion) {
+        MSHookFunction((void *)&AudioServicesPlayAlertSoundWithCompletion,
+                       (void *)&TEHookedPlayAlertSoundCompletion,
+                       (void **)&gOrigPlayAlertSoundCompletion);
+    }
+}
+
+static void TEHideScreenshotViewsRecursive(UIView *view, NSInteger depth) {
+    if (!view || depth > 12) return;
+
+    const char *name = class_getName([view class]);
+    if (name && (strstr(name, "Screenshot") || strstr(name, "ScreenShot") ||
+                 strstr(name, "ScreenFlash") || strstr(name, "FlashView"))) {
+        view.hidden = YES;
+        view.alpha = 0.0;
+        return;
+    }
+
+    for (UIView *sub in view.subviews) {
+        TEHideScreenshotViewsRecursive(sub, depth + 1);
+    }
+}
+
+static void TEHideScreenshotUINow(void) {
+    for (UIWindow *window in TEAllWindows()) {
+        const char *name = class_getName([window class]);
+        if (name && (strstr(name, "Screenshot") || strstr(name, "ScreenShot") || strstr(name, "Flash"))) {
+            window.hidden = YES;
+            continue;
+        }
+        TEHideScreenshotViewsRecursive(window, 0);
+    }
+}
+
+static void TEShotFeedbackOnce(void) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - gLastShotFeedback < 0.7) return;
+    gLastShotFeedback = now;
+
+    // 震动强度 5~10 档：每次触发时实时读取偏好，设置里改动后立即生效，无需注销 SpringBoard
+    //   5 档 = 单次最强震动（Heavy 1.0，等于上一版的 5 档），作为最轻档
+    //   6~10 档 = 在 5 档基础上依次叠加 2~6 次同强度强震（间隔约 70ms）
+    int level = TEPrefInt(kVibrationKey, 7);
+    if (level < 5) level = 5;
+    if (level > 10) level = 10;
+    int pulseCount = level - 4; // 5→1 次 ... 10→6 次
+
+    void (^haptic)(void) = ^{
+        if (!gShotHeavyGen) {
+            gShotHeavyGen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy];
+        }
+        [gShotHeavyGen prepare];
+        SEL intensitySel = NSSelectorFromString(@"impactOccurredWithIntensity:");
+        for (int i = 0; i < pulseCount; i++) {
+            int64_t when = (int64_t)(i * 0.07 * NSEC_PER_SEC);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, when), dispatch_get_main_queue(), ^{
+                if ([gShotHeavyGen respondsToSelector:intensitySel]) {
+                    ((void (*)(id, SEL, CGFloat))objc_msgSend)(gShotHeavyGen, intensitySel, 1.0);
+                } else {
+                    [gShotHeavyGen impactOccurred];
+                }
+            });
+        }
+    };
+    if ([NSThread isMainThread]) {
+        haptic();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), haptic);
+    }
+
+    NSArray<NSNumber *> *delays = @[@0.04, @0.12, @0.25, @0.50, @0.90, @1.30];
+    for (NSNumber *delay in delays) {
+        int64_t when = (int64_t)([delay doubleValue] * NSEC_PER_SEC);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, when), dispatch_get_main_queue(), ^{
+            TEHideScreenshotUINow();
         });
+    }
+}
+
+#pragma mark - 动态 hook 基础设施
+
+typedef struct {
+    Class cls;
+    SEL sel;
+    IMP imp;
+} TEOrigHook;
+
+static TEOrigHook gOrigHooks[128];
+static int gOrigHookCount = 0;
+
+static void TERecordOrigHook(Class cls, SEL sel, IMP imp) {
+    if (gOrigHookCount >= 128) return;
+    gOrigHooks[gOrigHookCount].cls = cls;
+    gOrigHooks[gOrigHookCount].sel = sel;
+    gOrigHooks[gOrigHookCount].imp = imp;
+    gOrigHookCount++;
+}
+
+static IMP TEOriginalIMPFor(id self, SEL sel) {
+    Class start = object_getClass(self);
+    for (Class cls = start; cls; cls = class_getSuperclass(cls)) {
+        for (int i = 0; i < gOrigHookCount; i++) {
+            if (gOrigHooks[i].cls == cls && sel_isEqual(gOrigHooks[i].sel, sel)) {
+                return gOrigHooks[i].imp;
+            }
+        }
+    }
+    return NULL;
+}
+
+static BOOL TEIsAlreadyHooked(Class cls, SEL sel) {
+    for (int i = 0; i < gOrigHookCount; i++) {
+        if (gOrigHooks[i].cls == cls && sel_isEqual(gOrigHooks[i].sel, sel)) return YES;
+    }
+    return NO;
+}
+
+static BOOL TEHookSelectorAllClasses(SEL sel, IMP replacement) {
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return NO;
+    Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
+    if (!classes) return NO;
+    count = objc_getClassList(classes, count);
+    BOOL hooked = NO;
+
+    for (int i = 0; i < count; i++) {
+        Class cls = classes[i];
+        if (TEIsAlreadyHooked(cls, sel)) continue;
+        unsigned int mcount = 0;
+        Method *methods = class_copyMethodList(cls, &mcount);
+        for (unsigned int j = 0; j < mcount; j++) {
+            Method m = methods[j];
+            if (sel_isEqual(method_getName(m), sel)) {
+                IMP orig = method_getImplementation(m);
+                TERecordOrigHook(cls, sel, orig);
+                method_setImplementation(m, replacement);
+                hooked = YES;
+                break;
+            }
+        }
+        if (methods) free(methods);
+    }
+
+    free(classes);
+    return hooked;
+}
+
+static BOOL TEHookSelectorInClass(Class cls, SEL sel, IMP replacement) {
+    if (!cls || TEIsAlreadyHooked(cls, sel)) return NO;
+    unsigned int mcount = 0;
+    Method *methods = class_copyMethodList(cls, &mcount);
+    BOOL hooked = NO;
+    for (unsigned int j = 0; j < mcount; j++) {
+        Method m = methods[j];
+        if (sel_isEqual(method_getName(m), sel)) {
+            IMP orig = method_getImplementation(m);
+            TERecordOrigHook(cls, sel, orig);
+            method_setImplementation(m, replacement);
+            hooked = YES;
+            break;
+        }
+    }
+    if (methods) free(methods);
+    return hooked;
+}
+
+#pragma mark - 截图 hook：关闭闪屏 / 触发反馈
+
+static void TEFlashWhiteHook(id self, SEL _cmd, id completion) {
+    if (TEPrefBool(kShotKey, YES)) {
+        TEShotFeedbackOnce();
+        return;
+    }
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, completion);
+}
+
+static void TEFlashColorHook(id self, SEL _cmd, id color, id completion) {
+    if (TEPrefBool(kShotKey, YES)) {
+        TEShotFeedbackOnce();
+        return;
+    }
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id, id))orig)(self, _cmd, color, completion);
+}
+
+// SBScreenFlash 内部真正把闪屏窗口提到最前的方法，拦截它可覆盖所有闪屏入口
+static void TEOrderFlashWindowHook(id self, SEL _cmd, id window, id color) {
+    if (TEPrefBool(kShotKey, YES)) {
+        TEShotFeedbackOnce();
+        return;
+    }
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id, id))orig)(self, _cmd, window, color);
+}
+
+static id TETakeScreenshotHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    id result = nil;
+    if (orig) result = ((id (*)(id, SEL))orig)(self, _cmd);
+    if (TEPrefBool(kShotKey, YES)) TEShotFeedbackOnce();
+    return result;
+}
+
+static void TEHandleShotShortcutHook(id self, SEL _cmd, id arg) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, arg);
+    if (TEPrefBool(kShotKey, YES)) TEShotFeedbackOnce();
+}
+
+static void TEInstallShotHooks(void) {
+    TEHookSelectorAllClasses(NSSelectorFromString(@"flashWhiteWithCompletion:"), (IMP)TEFlashWhiteHook);
+    TEHookSelectorAllClasses(NSSelectorFromString(@"flashColor:withCompletion:"), (IMP)TEFlashColorHook);
+    TEHookSelectorAllClasses(NSSelectorFromString(@"_orderWindowFrontAndThenOut:withColor:"), (IMP)TEOrderFlashWindowHook);
+
+    Class sbCls = objc_getClass("SpringBoard");
+    if (sbCls) {
+        TEHookSelectorInClass(sbCls, NSSelectorFromString(@"takeScreenshot"), (IMP)TETakeScreenshotHook);
+        TEHookSelectorInClass(sbCls, NSSelectorFromString(@"_handleScreenShotShortcut:"), (IMP)TEHandleShotShortcutHook);
+    }
+}
+
+#pragma mark - 翻页点：屏蔽原始点击翻页
+
+static IMP gPageControlOrigHitTest = NULL;
+
+// 对 SBIconListPageControl 的命中测试返回 nil：
+// 触摸不再交给翻页点控件（不会触发原始切页），但全屏窗口上的手势识别器仍能收到这次点击并锁屏。
+static UIView *TEPageControlHitTest(id self, SEL _cmd, CGPoint point, id event) {
+    if (TEPrefBool(kPageDotKey, YES)) {
+        return nil;
+    }
+    if (gPageControlOrigHitTest) {
+        return ((UIView *(*)(id, SEL, CGPoint, id))gPageControlOrigHitTest)(self, _cmd, point, event);
+    }
+    return nil;
+}
+
+static void TEInstallPageControlHook(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+
+    Class cls = objc_getClass("SBIconListPageControl");
+    if (!cls) return;
+
+    SEL sel = NSSelectorFromString(@"hitTest:withEvent:");
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+
+    IMP currentImp = method_getImplementation(m);
+    Class superCls = class_getSuperclass(cls);
+    Method superMethod = superCls ? class_getInstanceMethod(superCls, sel) : NULL;
+    IMP superImp = superMethod ? method_getImplementation(superMethod) : NULL;
+
+    if (superImp && currentImp == superImp) {
+        // 自身没有实现 hitTest:withEvent:，只在 SBIconListPageControl 上新增一个覆盖方法
+        gPageControlOrigHitTest = superImp;
+        class_addMethod(cls, sel, (IMP)TEPageControlHitTest, method_getTypeEncoding(superMethod));
+    } else {
+        gPageControlOrigHitTest = currentImp;
+        method_setImplementation(m, (IMP)TEPageControlHitTest);
+    }
+    installed = YES;
+}
+
+#pragma mark - 手势：双击锁屏 / 点击翻页点锁屏
+
+static CGRect TEPageDotRegion(UIWindow *window) {
+    if (!window) return CGRectZero;
+
+    NSArray<NSString *> *pageNames = @[@"PageIndicator", @"PageControl"];
+    UIView *indicator = TEFindViewInHierarchy(window, pageNames, 0);
+    if (indicator && indicator.bounds.size.width > 0 && indicator.bounds.size.height > 0) {
+        CGRect rect = [indicator convertRect:indicator.bounds toView:window];
+        if (rect.size.width > 0 && rect.size.height > 0) {
+            return CGRectInset(rect, -40.0, -16.0);
+        }
+    }
+
+    UIView *dock = TEFindViewInHierarchy(window, @[@"Dock"], 0);
+    if (dock && dock.bounds.size.width > 0) {
+        CGRect rect = [dock convertRect:dock.bounds toView:window];
+        if (rect.origin.y > window.bounds.size.height * 0.5) {
+            CGFloat w = 200.0;
+            return CGRectMake(window.bounds.size.width * 0.5 - w * 0.5,
+                              rect.origin.y - 44.0, w, 50.0);
+        }
+    }
+
+    CGFloat w = 200.0;
+    return CGRectMake(window.bounds.size.width * 0.5 - w * 0.5,
+                      window.bounds.size.height - 170.0, w, 55.0);
+}
+
+static BOOL TEHitIsPageControlView(UIView *hit) {
+    for (UIView *v = hit; v && [v isKindOfClass:[UIView class]]; v = v.superview) {
+        if (TEViewClassNameContains(v, @"PageIndicator") ||
+            TEViewClassNameContains(v, @"PageControl")) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL TEHitIsDockOrIconOrControl(UIView *hit, BOOL allowPageIndicator) {
+    if (allowPageIndicator && TEHitIsPageControlView(hit)) return NO;
+    for (UIView *v = hit; v && [v isKindOfClass:[UIView class]]; v = v.superview) {
+        if (TEViewClassNameContains(v, @"IconView")) return YES;
+        if (TEViewClassNameContains(v, @"Dock")) return YES;
+        if ([v isKindOfClass:[UIControl class]]) {
+            if (allowPageIndicator &&
+                (TEViewClassNameContains(v, @"PageIndicator") || TEViewClassNameContains(v, @"PageControl"))) {
+                continue;
+            }
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL TEHitIsBlockedForDoubleTap(UIView *hit, BOOL locked) {
+    if (!hit) return YES;
+
+    NSArray<NSString *> *common = @[@"IconView", @"Dock", @"Button", @"Slider",
+                                    @"Switcher", @"Spotlight", @"ControlCenter"];
+    if (TEViewChainContainsBlocked(hit, common)) return YES;
+
+    if (!locked) {
+        NSArray<NSString *> *homeBlocked = @[@"PageIndicator", @"PageControl", @"TodayView"];
+        if (TEViewChainContainsBlocked(hit, homeBlocked)) return YES;
+    }
+
+    // 通知中心空白区域命中的是 NCNotificationListView（滚动容器），必须允许双击锁屏。
+    // 只拦截真正的通知卡片、通知操作按钮和所有控件，避免误触通知本身。
+    NSArray<NSString *> *notifBlocked = @[@"NotificationListCell", @"NotificationShortLook",
+                                          @"NotificationListCoalescing", @"NotificationListSectionHeader",
+                                          @"NCNotificationAction", @"Platter"];
+    if (TEViewChainContainsBlocked(hit, notifBlocked)) return YES;
+    for (UIView *v = hit; v && [v isKindOfClass:[UIView class]]; v = v.superview) {
+        if ([v isKindOfClass:[UIControl class]]) return YES;
+    }
+    return NO;
+}
+
+static CGPoint TETapPoint(UITapGestureRecognizer *recognizer, UIWindow *window) {
+    CGPoint locNil = [recognizer locationInView:nil];
+    CGPoint locWin = [recognizer locationInView:window];
+    NSUInteger touches = recognizer.numberOfTouches;
+    CGPoint locTouch = CGPointZero;
+    if (touches > 0) locTouch = [recognizer locationOfTouch:0 inView:nil];
+    if (!CGPointEqualToPoint(locNil, CGPointZero)) return locNil;
+    if (!CGPointEqualToPoint(locTouch, CGPointZero)) return locTouch;
+    return locWin;
+}
+
+static void TEHandleDoubleTapAtPoint(UIWindow *window, CGPoint point) {
+    if (!window) return;
+
+    UIView *hit = [window hitTest:point withEvent:nil];
+
+    BOOL locked = TEIsLocked();
+    if (locked) {
+        if (!TEPrefBool(kDoubleLockKey, YES)) return;
+        if (TEHitIsBlockedForDoubleTap(hit, YES)) return;
+        TELockDevice();
+        return;
+    }
+
+    if (!TEPrefBool(kDoubleHomeKey, YES)) return;
+    if (TEHitIsBlockedForDoubleTap(hit, NO)) return;
+    TELockDevice();
+}
+
+static void TEHandleDoubleTap(UITapGestureRecognizer *recognizer) {
+    UIWindow *window = (UIWindow *)recognizer.view;
+    if (!window) return;
+
+    CGPoint point = TETapPoint(recognizer, window);
+    TEHandleDoubleTapAtPoint(window, point);
+}
+
+static void TEHandleSingleTap(UITapGestureRecognizer *recognizer) {
+    if (!TEPrefBool(kPageDotKey, YES)) return;
+    if (TEIsLocked()) return;
+
+    UIWindow *window = (UIWindow *)recognizer.view;
+    if (!window) return;
+
+    CGPoint point = TETapPoint(recognizer, window);
+    CGRect region = TEPageDotRegion(window);
+    BOOL inRegion = CGRectContainsPoint(region, point);
+    UIView *hit = [window hitTest:point withEvent:nil];
+    BOOL blocked = TEHitIsDockOrIconOrControl(hit, YES);
+    if (!inRegion) return;
+    if (blocked) return;
+
+    TELockDevice();
+}
+
+@interface TEGestureDelegate : NSObject <UIGestureRecognizerDelegate>
+@end
+
+@implementation TEGestureDelegate
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+
+- (void)handleDoubleTap:(UITapGestureRecognizer *)recognizer {
+    TEHandleDoubleTap(recognizer);
+}
+
+- (void)handleSingleTap:(UITapGestureRecognizer *)recognizer {
+    TEHandleSingleTap(recognizer);
+}
+
+@end
+
+static TEGestureDelegate *gGestureDelegate = nil;
+static char kTEAttachedKey;
+
+static void TEAttachGesturesToWindow(UIWindow *window) {
+    if (!window || ![window isKindOfClass:[UIWindow class]]) return;
+    if (objc_getAssociatedObject(window, &kTEAttachedKey)) return;
+
+    CGSize screenSize = UIScreen.mainScreen.bounds.size;
+    CGSize windowSize = window.bounds.size;
+    if (screenSize.width > 0 && (windowSize.width < screenSize.width * 0.85 ||
+                                 windowSize.height < screenSize.height * 0.85)) {
+        return;
+    }
+
+    if (!gGestureDelegate) {
+        gGestureDelegate = [[TEGestureDelegate alloc] init];
+    }
+    objc_setAssociatedObject(window, &kTEAttachedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:gGestureDelegate
+                                                                               action:@selector(handleDoubleTap:)];
+    doubleTap.numberOfTapsRequired = 2;
+    doubleTap.numberOfTouchesRequired = 1;
+    doubleTap.cancelsTouchesInView = NO;
+    doubleTap.delaysTouchesBegan = NO;
+    doubleTap.delaysTouchesEnded = NO;
+    doubleTap.delegate = gGestureDelegate;
+    [window addGestureRecognizer:doubleTap];
+
+    UITapGestureRecognizer *singleTap = [[UITapGestureRecognizer alloc] initWithTarget:gGestureDelegate
+                                                                               action:@selector(handleSingleTap:)];
+    singleTap.numberOfTapsRequired = 1;
+    singleTap.numberOfTouchesRequired = 1;
+    singleTap.cancelsTouchesInView = NO;
+    singleTap.delaysTouchesBegan = NO;
+    singleTap.delaysTouchesEnded = NO;
+    singleTap.delegate = gGestureDelegate;
+    [window addGestureRecognizer:singleTap];
+}
+
+static void TESetupGesturesNow(void) {
+    TEInstallPageControlHook();
+    for (UIWindow *window in TEAllWindows()) {
+        TEAttachGesturesToWindow(window);
+    }
+}
+
+static void TEInstallGestureObservers(void) {
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIWindowDidBecomeKeyNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification *note) {
+        TESetupGesturesNow();
+    }];
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIWindowDidBecomeVisibleNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification *note) {
+        TESetupGesturesNow();
+    }];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        TESetupGesturesNow();
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        TESetupGesturesNow();
+    });
+}
+
+#pragma mark - 新增功能：偏好键与跨进程状态桥接
+
+static NSString * const kHidePhoneFavoritesKey   = @"hidePhoneFavorites";
+static NSString * const kHidePhoneVoicemailKey   = @"hidePhoneVoicemail";
+static NSString * const kHideNoOlderHintKey      = @"hideNoOlderNotifications";
+static NSString * const kHideSettingsAppListKey  = @"hideSettingsAppList";
+static NSString * const kHideSettingsSeparatorKey= @"hideSettingsSeparators";
+static NSString * const kPhotoPermanentDeleteKey = @"photoPermanentDelete";
+static NSString * const kCCRealToggleKey         = @"ccRealToggleWiFiBT";
+static NSString * const kDisableTodayViewKey     = @"disableTodayView";
+static NSString * const kDisablePullSearchKey    = @"disablePullToSearch";
+static NSString * const kDisableAppLibraryKey    = @"disableAppLibrary";
+static NSString * const kTransparentDockKey      = @"transparentDock";
+static NSString * const kHideIconDotsKey         = @"hideIconUpdateDots";
+
+// Darwin notify 状态值：0 = 未发布（按默认值），1 = NO，2 = YES
+static NSString *TENotifyStateName(NSString *key) {
+    return [NSString stringWithFormat:@"com.chinapost.toneenhance.state.%@", key];
+}
+
+static void TEPublishBoolState(NSString *key, BOOL value) {
+    int token = 0;
+    NSString *name = TENotifyStateName(key);
+    if (notify_register_check(name.UTF8String, &token) == NOTIFY_STATUS_OK) {
+        notify_set_state(token, value ? 2 : 1);
+        notify_post(name.UTF8String);
+    }
+}
+
+static BOOL TEStateBool(NSString *key, BOOL defaultValue) {
+    int token = 0;
+    uint64_t state = 0;
+    NSString *name = TENotifyStateName(key);
+    if (notify_register_check(name.UTF8String, &token) == NOTIFY_STATUS_OK &&
+        notify_get_state(token, &state) == NOTIFY_STATUS_OK && state != 0) {
+        return state == 2;
+    }
+    return defaultValue;
+}
+
+static void TEPublishPhoneStates(void) {
+    TEPublishBoolState(kHidePhoneFavoritesKey, TEPrefBool(kHidePhoneFavoritesKey, YES));
+    TEPublishBoolState(kHidePhoneVoicemailKey, TEPrefBool(kHidePhoneVoicemailKey, YES));
+}
+
+#pragma mark - 新增功能：通用定向 Hook 基础设施
+
+// 在指定类上安全覆盖方法：自身实现则替换；继承实现则 class_addMethod 只影响该类及其子类。
+static BOOL TEHookMethodOnClass(Class cls, SEL sel, IMP replacement) {
+    if (!cls || !sel || !replacement) return NO;
+    if (TEIsAlreadyHooked(cls, sel)) return NO;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return NO;
+
+    IMP orig = method_getImplementation(m);
+    Class sup = class_getSuperclass(cls);
+    Method sm = sup ? class_getInstanceMethod(sup, sel) : NULL;
+    IMP supImp = sm ? method_getImplementation(sm) : NULL;
+
+    if (supImp && orig == supImp) {
+        if (!class_addMethod(cls, sel, replacement, method_getTypeEncoding(m))) return NO;
+        TERecordOrigHook(cls, sel, orig);
+        return YES;
+    }
+
+    TERecordOrigHook(cls, sel, orig);
+    method_setImplementation(m, replacement);
+    return YES;
+}
+
+static BOOL TEHookClassSelector(const char *className, const char *selName, IMP replacement) {
+    Class cls = objc_getClass(className);
+    if (!cls) return NO;
+    return TEHookMethodOnClass(cls, sel_getUid(selName), replacement);
+}
+
+#pragma mark - 新增功能：电话 App 隐藏个人收藏与语音信箱
+
+static BOOL TEPhonePrefBool(NSString *key, BOOL defaultValue) {
+    return TEStateBool(key, defaultValue);
+}
+
+static void TETabBarShowHook(id self, SEL _cmd, BOOL favorites, BOOL recents, BOOL contacts, BOOL keypad, BOOL voicemail) {
+    if (TEPhonePrefBool(kHidePhoneFavoritesKey, YES)) favorites = NO;
+    if (TEPhonePrefBool(kHidePhoneVoicemailKey, YES)) voicemail = NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL, BOOL, BOOL, BOOL, BOOL))orig)(self, _cmd, favorites, recents, contacts, keypad, voicemail);
+}
+
+static BOOL TEShowVoicemailHook(id self, SEL _cmd) {
+    if (TEPhonePrefBool(kHidePhoneVoicemailKey, YES)) return NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL))orig)(self, _cmd);
+    return NO;
+}
+
+static void TEInstallPhoneHooks(void) {
+    TEHookClassSelector("PhoneTabBarController", "showFavoritesTab:recentsTab:contactsTab:keypadTab:voicemailTab:", (IMP)TETabBarShowHook);
+    TEHookClassSelector("PhoneApplication", "showsPhoneVoicemail", (IMP)TEShowVoicemailHook);
+    TEHookClassSelector("MobilePhoneApplication", "showsPhoneVoicemail", (IMP)TEShowVoicemailHook);
+}
+
+#pragma mark - 新增功能：通知栏“没有更早的通知”
+
+static void TEHintSetAlphaHook(id self, SEL _cmd, CGFloat alpha) {
+    if (TEPrefBool(kHideNoOlderHintKey, YES)) alpha = 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, alpha);
+}
+
+static void TEHintSetHiddenHook(id self, SEL _cmd, BOOL hidden) {
+    if (TEPrefBool(kHideNoOlderHintKey, YES)) hidden = YES;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, hidden);
+}
+
+static void TEHintDidMoveToWindowHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    if (TEPrefBool(kHideNoOlderHintKey, YES)) {
+        ((UIView *)self).hidden = YES;
+        ((UIView *)self).alpha = 0.0;
+    }
+}
+
+#pragma mark - 新增功能：设置 App 隐藏底部 App 列表与列表分割线
+
+static void TESettingsLoadThirdPartyHook(id self, SEL _cmd, id completion) {
+    TEPLog("[prefs] loadThirdParty enter");
+    if (TEPrefBool(kHideSettingsAppListKey, YES)) {
+        TEPLog("[prefs] loadThirdParty skipping orig");
+        if (completion) {
+            void (^block)(id) = (void (^)(id))completion;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                TEPLog("[prefs] loadThirdParty calling completion");
+                block(@[]);
+                TEPLog("[prefs] loadThirdParty completion returned");
+            });
+        }
+        return;
+    }
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, completion);
+}
+
+static void TESettingsSetSeparatorStyleHook(id self, SEL _cmd, NSInteger style) {
+    TEPLog("[prefs] separatorStyle enter");
+    if (TEPrefBool(kHideSettingsSeparatorKey, YES)) style = 0; // UITableViewCellSeparatorStyleNone
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, NSInteger))orig)(self, _cmd, style);
+    TEPLog("[prefs] separatorStyle done");
+}
+
+static void TEPrefsSetPreferenceValueHook(id self, SEL _cmd, id value, id specifier) {
+    TEPLog("[prefs] setPreferenceValue enter");
+    NSString *key = nil;
+    SEL keySel = NSSelectorFromString(@"propertyForKey:");
+    if (specifier && [specifier respondsToSelector:keySel]) {
+        key = ((id (*)(id, SEL, id))objc_msgSend)(specifier, keySel, @"key");
+    }
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id, id))orig)(self, _cmd, value, specifier);
+
+    BOOL boolValue = NO;
+    if (value && [value respondsToSelector:NSSelectorFromString(@"boolValue")]) {
+        boolValue = ((BOOL (*)(id, SEL))objc_msgSend)(value, NSSelectorFromString(@"boolValue"));
+    }
+    if ([key isEqualToString:kHidePhoneFavoritesKey] || [key isEqualToString:kHidePhoneVoicemailKey]) {
+        TEPublishBoolState(key, boolValue);
+    }
+}
+
+static void TEInstallPreferencesHooks(void) {
+    TEPLog("[prefs] install begin");
+    BOOL a = TEHookClassSelector("PSUIPrefsListController", "_loadThirdPartySpecifiersWithCompletion:", (IMP)TESettingsLoadThirdPartyHook);
+    BOOL b = TEHookClassSelector("UITableView", "setSeparatorStyle:", (IMP)TESettingsSetSeparatorStyleHook);
+    BOOL c = TEHookClassSelector("PSListController", "setPreferenceValue:specifier:", (IMP)TEPrefsSetPreferenceValueHook);
+    TEPLog([[NSString stringWithFormat:@"[prefs] install done a=%d b=%d c=%d", a, b, c] UTF8String]);
+}
+
+#pragma mark - 新增功能：照片 App 永久删除
+
+static void TEPUSetMainAlertHook(id self, SEL _cmd, id alert) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, alert);
+
+    if (!TEPrefBool(kPhotoPermanentDeleteKey, YES)) return;
+    if (!alert || ![alert isKindOfClass:[UIAlertController class]]) return;
+
+    SEL actionSel = NSSelectorFromString(@"action");
+    NSInteger currentAction = 0;
+    if ([self respondsToSelector:actionSel]) {
+        currentAction = ((NSInteger (*)(id, SEL))objc_msgSend)(self, actionSel);
+    }
+    if (currentAction != 0) return;
+
+    UIAlertController *alertController = (UIAlertController *)alert;
+    NSArray<UIAlertAction *> *actions = [alertController actions];
+    if (!actions || actions.count == 0) return;
+
+    UIAlertAction *regularDelete = nil;
+    if (actions.count > 1) regularDelete = actions[1];
+    else regularDelete = actions.lastObject;
+
+    void (^handler)(UIAlertAction *) = ^(UIAlertAction *action) {
+        Ivar actionIvar = class_getInstanceVariable([self class], "_action");
+        if (actionIvar) {
+            *(NSInteger *)((char *)(void *)self + ivar_getOffset(actionIvar)) = 4;
+        }
+        SEL confirmSel = NSSelectorFromString(@"_handleMainAlertConfirmed:");
+        if ([self respondsToSelector:confirmSel]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(self, confirmSel, YES);
+        }
+        if ([alertController respondsToSelector:NSSelectorFromString(@"_dismissWithCancelAction")]) {
+            ((void (*)(id, SEL))objc_msgSend)(alertController, NSSelectorFromString(@"_dismissWithCancelAction"));
+        } else {
+            [alertController dismissViewControllerAnimated:YES completion:nil];
+        }
+    };
+
+    Class alertActionClass = NSClassFromString(@"UIAlertAction");
+    SEL createSel = NSSelectorFromString(@"actionWithTitle:style:handler:");
+    if (!alertActionClass || ![alertActionClass respondsToSelector:createSel]) return;
+    UIAlertAction *permanentAction = ((UIAlertAction * (*)(id, SEL, NSString *, NSInteger, id))objc_msgSend)(
+        alertActionClass, createSel, @"永久删除照片", 2 /* UIAlertActionStyleDestructive */, (id)handler);
+    if (!permanentAction) return;
+
+    [alertController addAction:permanentAction];
+
+    SEL internalActionsSel = NSSelectorFromString(@"_actions");
+    if ([alertController respondsToSelector:internalActionsSel]) {
+        id internalActions = ((id (*)(id, SEL))objc_msgSend)(alertController, internalActionsSel);
+        if ([internalActions isKindOfClass:[NSMutableArray class]]) {
+            NSMutableArray *arr = (NSMutableArray *)internalActions;
+            NSUInteger regularIndex = [arr indexOfObjectIdenticalTo:regularDelete];
+            NSUInteger newIndex = [arr indexOfObjectIdenticalTo:permanentAction];
+            if (regularIndex != NSNotFound && newIndex != NSNotFound && newIndex > regularIndex) {
+                [arr exchangeObjectAtIndex:newIndex withObjectAtIndex:regularIndex];
+            }
+        }
+    }
+}
+
+static void TEInstallPhotosHooks(void) {
+    TEHookClassSelector("PUDeletePhotosActionController", "_setMainAlertController:", (IMP)TEPUSetMainAlertHook);
+}
+
+#pragma mark - 新增功能：控制中心 Wi-Fi / 蓝牙真正关闭
+
+static id TESharedInstanceOfClass(const char *className) {
+    Class cls = objc_getClass(className);
+    if (!cls) return nil;
+    SEL sel = NSSelectorFromString(@"sharedInstance");
+    if (class_respondsToSelector(object_getClass((id)cls), sel)) {
+        return ((id (*)(id, SEL))objc_msgSend)((id)cls, sel);
+    }
+    return nil;
+}
+
+static BOOL TEWiFiIsOn(void) {
+    id mgr = TESharedInstanceOfClass("SBWiFiManager");
+    if (!mgr) return NO;
+    SEL sel = NSSelectorFromString(@"isPowered");
+    if ([mgr respondsToSelector:sel]) return ((BOOL (*)(id, SEL))objc_msgSend)(mgr, sel);
+    sel = NSSelectorFromString(@"wiFiEnabled");
+    if ([mgr respondsToSelector:sel]) return ((BOOL (*)(id, SEL))objc_msgSend)(mgr, sel);
+    return NO;
+}
+
+static void TEWiFiForceOff(void) {
+    id mgr = TESharedInstanceOfClass("SBWiFiManager");
+    if (!mgr) return;
+    SEL sel = NSSelectorFromString(@"setWiFiEnabled:");
+    if ([mgr respondsToSelector:sel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(mgr, sel, NO);
+    }
+}
+
+static void TEWiFiPerformActionHook(id self, SEL _cmd, id completion) {
+    BOOL wasOn = TEWiFiIsOn();
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, completion);
+
+    if (wasOn && TEPrefBool(kCCRealToggleKey, YES)) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (TEWiFiIsOn()) TEWiFiForceOff();
+        });
+    }
+}
+
+static void TEBluetoothActionHook(id self, SEL _cmd, id completion) {
+    BOOL wasOn = NO;
+    SEL enabledSel = NSSelectorFromString(@"enabled");
+    if ([self respondsToSelector:enabledSel]) {
+        wasOn = ((BOOL (*)(id, SEL))objc_msgSend)(self, enabledSel);
+    }
+    if (!wasOn) {
+        SEL poweredSel = NSSelectorFromString(@"powered");
+        if ([self respondsToSelector:poweredSel]) {
+            wasOn = ((BOOL (*)(id, SEL))objc_msgSend)(self, poweredSel);
+        }
+    }
+
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, completion);
+
+    if (wasOn && TEPrefBool(kCCRealToggleKey, YES)) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            SEL setEnabledSel = NSSelectorFromString(@"setEnabled:");
+            if ([self respondsToSelector:setEnabledSel]) {
+                ((BOOL (*)(id, SEL, BOOL))objc_msgSend)(self, setEnabledSel, NO);
+            }
+            SEL setPoweredSel = NSSelectorFromString(@"setPowered:");
+            if ([self respondsToSelector:setPoweredSel]) {
+                ((BOOL (*)(id, SEL, BOOL))objc_msgSend)(self, setPoweredSel, NO);
+            }
+        });
+    }
+}
+
+#pragma mark - 新增功能：禁用今日视图 / 下拉搜索 / 资源库 / Dock 透明 / 图标小点
+
+static BOOL TEPolicyTodayAllowedHook(id self, SEL _cmd, id *explanation) {
+    if (TEPrefBool(kDisableTodayViewKey, YES)) return NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL, id *))orig)(self, _cmd, explanation);
+    return YES;
+}
+
+static BOOL TEPullSearchAllowedHook(id self, SEL _cmd, id arg) {
+    if (TEPrefBool(kDisablePullSearchKey, YES)) return NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL, id))orig)(self, _cmd, arg);
+    return YES;
+}
+
+static void TESearchNoOpHook(id self, SEL _cmd) {
+    if (TEPrefBool(kDisablePullSearchKey, YES)) return;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+}
+
+static void TESearchNoOpArgHook(id self, SEL _cmd, id arg) {
+    if (TEPrefBool(kDisablePullSearchKey, YES)) return;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, arg);
+}
+
+static BOOL TEAppLibraryBoolNO(id self, SEL _cmd) {
+    if (TEPrefBool(kDisableAppLibraryKey, YES)) return NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL))orig)(self, _cmd);
+    return YES;
+}
+
+static void TEAppLibrarySetterNoOp(id self, SEL _cmd, BOOL value) {
+    if (TEPrefBool(kDisableAppLibraryKey, YES)) return;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, value);
+}
+
+static void TEDockSetBackgroundAlphaHook(id self, SEL _cmd, CGFloat alpha) {
+    if (TEPrefBool(kTransparentDockKey, YES)) alpha = 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, alpha);
+}
+
+static void TEAccSetAlphaHook(id self, SEL _cmd, CGFloat alpha) {
+    if (TEPrefBool(kHideIconDotsKey, YES)) alpha = 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, alpha);
+}
+
+static void TEAccSetHiddenHook(id self, SEL _cmd, BOOL hidden) {
+    if (TEPrefBool(kHideIconDotsKey, YES)) hidden = YES;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, hidden);
+}
+
+static void TEAccDidMoveToWindowHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    if (TEPrefBool(kHideIconDotsKey, YES)) {
+        ((UIView *)self).hidden = YES;
+        ((UIView *)self).alpha = 0.0;
+    }
+}
+
+static BOOL TERecentlyUpdatedHook(id self, SEL _cmd) {
+    if (TEPrefBool(kHideIconDotsKey, YES)) return NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL))orig)(self, _cmd);
+    return NO;
+}
+
+static void TESetRecentlyUpdatedHook(id self, SEL _cmd, BOOL value) {
+    if (TEPrefBool(kHideIconDotsKey, YES)) return;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, value);
+}
+
+static void TEInstallSpringBoardFeatureHooks(void) {
+    // 2. 通知栏“没有更早的通知”
+    TEHookClassSelector("NCNotificationListSectionRevealHintView", "setAlpha:", (IMP)TEHintSetAlphaHook);
+    TEHookClassSelector("NCNotificationListSectionRevealHintView", "setHidden:", (IMP)TEHintSetHiddenHook);
+    TEHookClassSelector("NCNotificationListSectionRevealHintView", "didMoveToWindow", (IMP)TEHintDidMoveToWindowHook);
+
+    // 5. 控制中心 Wi-Fi / 蓝牙同步真正关闭
+    TEHookClassSelector("WFControlCenterStateMonitor", "performAction:", (IMP)TEWiFiPerformActionHook);
+    TEHookClassSelector("BluetoothManager", "bluetoothStateActionWithCompletion:", (IMP)TEBluetoothActionHook);
+
+    // 6. 禁用今日视图（负一屏）
+    TEHookClassSelector("SBMainDisplayPolicyAggregator", "_allowsCapabilityTodayViewWithExplanation:", (IMP)TEPolicyTodayAllowedHook);
+    TEHookClassSelector("SBMainDisplayPolicyAggregator", "_allowsCapabilityLockScreenTodayViewWithExplanation:", (IMP)TEPolicyTodayAllowedHook);
+
+    // 7. 禁用桌面下拉搜索
+    TEHookClassSelector("SBTodayViewController", "spotlightPresenterAllowsPullToSearch:", (IMP)TEPullSearchAllowedHook);
+    TEHookClassSelector("CSCoverSheetViewController", "spotlightPresenterAllowsPullToSearch:", (IMP)TEPullSearchAllowedHook);
+    TEHookClassSelector("SBTodayViewSpotlightPresenter", "_setUpSearchBar", (IMP)TESearchNoOpHook);
+    TEHookClassSelector("SBTodayViewSpotlightPresenter", "_beginRequiringSearchBarPortalViewForReason:", (IMP)TESearchNoOpArgHook);
+
+    // 8. 禁用桌面资源库
+    TEHookClassSelector("SBIconController", "isAppLibraryAllowed", (IMP)TEAppLibraryBoolNO);
+    TEHookClassSelector("SBIconController", "isAppLibrarySupported", (IMP)TEAppLibraryBoolNO);
+    TEHookClassSelector("SBFloatingDockDefaults", "appLibraryEnabled", (IMP)TEAppLibraryBoolNO);
+    TEHookClassSelector("SBFloatingDockDefaults", "setAppLibraryEnabled:", (IMP)TEAppLibrarySetterNoOp);
+    TEHookClassSelector("SBFloatingDockDefaults", "recentsEnabled", (IMP)TEAppLibraryBoolNO);
+    TEHookClassSelector("SBFloatingDockDefaults", "setRecentsEnabled:", (IMP)TEAppLibrarySetterNoOp);
+    TEHookClassSelector("SBFloatingDockViewController", "isLibraryPodIconVisible", (IMP)TEAppLibraryBoolNO);
+    TEHookClassSelector("SBFloatingDockViewController", "isLibraryPodIconEnabled", (IMP)TEAppLibraryBoolNO);
+    TEHookClassSelector("SBFloatingDockController", "isLibraryPodIconEnabled", (IMP)TEAppLibraryBoolNO);
+    TEHookClassSelector("SBFloatingDockRootViewController", "isLibraryPodIconEnabled", (IMP)TEAppLibraryBoolNO);
+    TEHookClassSelector("SBFloatingDockSuggestionsModel", "recentsEnabled", (IMP)TEAppLibraryBoolNO);
+    TEHookClassSelector("SBFloatingDockSuggestionsModel", "setRecentsEnabled:", (IMP)TEAppLibrarySetterNoOp);
+
+    // 9. Dock 背景透明
+    TEHookClassSelector("SBDockView", "setBackgroundAlpha:", (IMP)TEDockSetBackgroundAlphaHook);
+
+    // 10. 隐藏图标橙色内测点 / 蓝色最近更新点
+    TEHookClassSelector("SBIconDotLabelAccessoryView", "setAlpha:", (IMP)TEAccSetAlphaHook);
+    TEHookClassSelector("SBIconDotLabelAccessoryView", "setHidden:", (IMP)TEAccSetHiddenHook);
+    TEHookClassSelector("SBIconDotLabelAccessoryView", "didMoveToWindow", (IMP)TEAccDidMoveToWindowHook);
+    TEHookClassSelector("SBApplication", "_isRecentlyUpdated", (IMP)TERecentlyUpdatedHook);
+    TEHookClassSelector("SBApplication", "_setRecentlyUpdated:", (IMP)TESetRecentlyUpdatedHook);
+}
+#pragma mark - 入口
+
+%ctor {
+    @autoreleasepool {
+        NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
+        if ([bid isEqualToString:@"com.apple.springboard"]) {
+            TEPublishPhoneStates();
+            TEInstallAudioHooks();
+            TEInstallShotHooks();
+            TEInstallPageControlHook();
+            TEInstallGestureObservers();
+            TEInstallSpringBoardFeatureHooks();
+
+            // 部分框架类加载略晚，补扫（已 hook 的会跳过）
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                TEInstallShotHooks();
+                TEInstallPageControlHook();
+                TEInstallSpringBoardFeatureHooks();
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                TEInstallSpringBoardFeatureHooks();
+                TEPublishPhoneStates();
+            });
+        } else if ([bid isEqualToString:@"com.apple.mobilephone"]) {
+            TEInstallPhoneHooks();
+        } else if ([bid isEqualToString:@"com.apple.Preferences"]) {
+            TEPLog("[prefs] ctor before publish");
+            TEPublishPhoneStates();
+            TEPLog("[prefs] ctor after publish");
+            TEInstallPreferencesHooks();
+        } else if ([bid isEqualToString:@"com.apple.mobileslideshow"]) {
+            TEInstallPhotosHooks();
+        }
     }
 }
