@@ -546,8 +546,7 @@ static BOOL TEHitIsBlockedForDoubleTap(UIView *hit, BOOL locked) {
     if (!hit) return YES;
 
     NSArray<NSString *> *common = @[@"IconView", @"Dock", @"Button", @"Slider",
-                                    @"Switcher", @"Spotlight", @"ControlCenter",
-                                    @"NotificationCenter"];
+                                    @"Switcher", @"Spotlight", @"ControlCenter"];
     if (TEViewChainContainsBlocked(hit, common)) return YES;
 
     if (!locked) {
@@ -555,10 +554,14 @@ static BOOL TEHitIsBlockedForDoubleTap(UIView *hit, BOOL locked) {
         if (TEViewChainContainsBlocked(hit, homeBlocked)) return YES;
     }
 
-    int depth = 0;
-    for (UIView *v = hit; v && [v isKindOfClass:[UIView class]] && depth < 4; v = v.superview, depth++) {
+    // 通知中心空白区域命中的是 NCNotificationListView（滚动容器），必须允许双击锁屏。
+    // 只拦截真正的通知卡片、通知操作按钮和所有控件，避免误触通知本身。
+    NSArray<NSString *> *notifBlocked = @[@"NotificationListCell", @"NotificationShortLook",
+                                          @"NotificationListCoalescing", @"NotificationListSectionHeader",
+                                          @"NCNotificationAction", @"Platter"];
+    if (TEViewChainContainsBlocked(hit, notifBlocked)) return YES;
+    for (UIView *v = hit; v && [v isKindOfClass:[UIView class]]; v = v.superview) {
         if ([v isKindOfClass:[UIControl class]]) return YES;
-        if (TEViewClassNameContains(v, @"Notification") || TEViewClassNameContains(v, @"Platter")) return YES;
     }
     return NO;
 }
@@ -574,11 +577,9 @@ static CGPoint TETapPoint(UITapGestureRecognizer *recognizer, UIWindow *window) 
     return locWin;
 }
 
-static void TEHandleDoubleTap(UITapGestureRecognizer *recognizer) {
-    UIWindow *window = (UIWindow *)recognizer.view;
+static void TEHandleDoubleTapAtPoint(UIWindow *window, CGPoint point) {
     if (!window) return;
 
-    CGPoint point = TETapPoint(recognizer, window);
     UIView *hit = [window hitTest:point withEvent:nil];
 
     BOOL locked = TEIsLocked();
@@ -592,6 +593,14 @@ static void TEHandleDoubleTap(UITapGestureRecognizer *recognizer) {
     if (!TEPrefBool(kDoubleHomeKey, YES)) return;
     if (TEHitIsBlockedForDoubleTap(hit, NO)) return;
     TELockDevice();
+}
+
+static void TEHandleDoubleTap(UITapGestureRecognizer *recognizer) {
+    UIWindow *window = (UIWindow *)recognizer.view;
+    if (!window) return;
+
+    CGPoint point = TETapPoint(recognizer, window);
+    TEHandleDoubleTapAtPoint(window, point);
 }
 
 static void TEHandleSingleTap(UITapGestureRecognizer *recognizer) {
@@ -844,7 +853,26 @@ static void TEDebugDumpClassesOnce(void) {
 static void TEScheduleUIDump(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        @autoreleasepool { TEDebugDumpUI(); }
+        @autoreleasepool {
+            if ([[NSFileManager defaultManager] fileExistsAtPath:@"/tmp/tone_selftest"]) {
+                [[NSFileManager defaultManager] removeItemAtPath:@"/tmp/tone_selftest" error:nil];
+                Class csWinCls = objc_getClass("SBCoverSheetWindow");
+                for (UIWindow *w in TEAllWindows()) {
+                    if (csWinCls && [w isKindOfClass:csWinCls]) {
+                        NSString *path = @"/tmp/tone_selftest_result.txt";
+                        NSString *info = [NSString stringWithFormat:@"before locked=%d screen=%.1f\n",
+                                          TEIsLocked(), [UIScreen mainScreen].brightness];
+                        [info writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                        TEHandleDoubleTapAtPoint(w, CGPointMake(214, 650));
+                        NSString *after = [NSString stringWithFormat:@"before locked=%d screen=%.1f\nafter locked=%d\n",
+                                           TEIsLocked(), [UIScreen mainScreen].brightness, TEIsLocked()];
+                        [after writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                        break;
+                    }
+                }
+            }
+            TEDebugDumpUI();
+        }
         TEScheduleUIDump();
     });
 }
