@@ -381,7 +381,7 @@
 			<key>label</key>
 			<string>状态栏网速</string>
 			<key>footerText</key>
-			<string>开启后可在屏幕上直接拖动网速文字调整位置，位置自动保存；字号范围 8~20，加粗、单双行、前缀修改后约 1 秒内实时生效，无需注销。默认前缀“↑”“↓”，可改成任意文字或符号（如“上行”“下载”“↑↑”）。</string>
+			<string>当前：字号 12 ｜ 粗细 5/10（常规） ｜ 位置 X=6 Y=2。点下方按钮调整，约 1 秒内实时生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -394,6 +394,18 @@
 			<string>netSpeedEnabled</string>
 			<key>label</key>
 			<string>状态栏显示网速</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>netSpeedShowOnLockScreen</string>
+			<key>label</key>
+			<string>锁屏与通知中心显示</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -427,49 +439,89 @@
 			<key>defaults</key>
 			<string>com.chinapost.toneenhance</string>
 			<key>key</key>
-			<string>netSpeedBold</string>
+			<string>netSpeedSwap</string>
 			<key>label</key>
-			<string>网速文字加粗</string>
+			<string>对调上行/下载顺序</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>defaults</key>
-			<string>com.chinapost.toneenhance</string>
-			<key>key</key>
-			<string>netSpeedFontSize</string>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_netFontMinus</string>
 			<key>label</key>
-			<string>网速字号（8~20）</string>
-			<key>min</key>
-			<integer>8</integer>
-			<key>max</key>
-			<integer>20</integer>
-			<key>default</key>
-			<integer>12</integer>
+			<string>字号减小（-1）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSTextFieldSpecifier</string>
-			<key>default</key>
-			<string>↑ </string>
-			<key>defaults</key>
-			<string>com.chinapost.toneenhance</string>
-			<key>key</key>
-			<string>netUpPrefix</string>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_netFontPlus</string>
 			<key>label</key>
-			<string>上行前缀（文字或符号）</string>
+			<string>字号增大（+1）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSTextFieldSpecifier</string>
-			<key>default</key>
-			<string>↓ </string>
-			<key>defaults</key>
-			<string>com.chinapost.toneenhance</string>
-			<key>key</key>
-			<string>netDownPrefix</string>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_netWeightMinus</string>
 			<key>label</key>
-			<string>下载前缀（文字或符号）</string>
+			<string>粗细调细（-1 档）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_netWeightPlus</string>
+			<key>label</key>
+			<string>粗细调粗（+1 档）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_netPosLeft</string>
+			<key>label</key>
+			<string>位置左移（-4）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_netPosRight</string>
+			<key>label</key>
+			<string>位置右移（+4）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_netPosUp</string>
+			<key>label</key>
+			<string>位置上移（-4）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_netPosDown</string>
+			<key>label</key>
+			<string>位置下移（+4）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_netUpPrefixEdit</string>
+			<key>label</key>
+			<string>上行前缀：↑ （点此修改）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_netDownPrefixEdit</string>
+			<key>label</key>
+			<string>下载前缀：↓ （点此修改）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -477,7 +529,7 @@
 			<key>label</key>
 			<string>电池温度与实时电流</string>
 			<key>footerText</key>
-			<string>显示当前电池温度和实时电流：温度单位摄氏度（℃），电流单位 mA，超过 1000mA 自动换算为 A（如 1.25A）。开启后可在屏幕上直接拖动文字调整位置并自动保存；字号范围 8~20，单双行、加粗、前缀修改后约 1 秒内实时生效，无需注销。</string>
+			<string>当前：字号 12 ｜ 粗细 5/10（常规） ｜ 位置 X=6 Y=34。温度单位 ℃，电流单位 mA，超过 1000mA 自动换算为 A；点下方按钮调整，约 1 秒内实时生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -490,6 +542,18 @@
 			<string>batteryInfoEnabled</string>
 			<key>label</key>
 			<string>显示电池温度与实时电流</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>batteryInfoShowOnLockScreen</string>
+			<key>label</key>
+			<string>锁屏与通知中心显示</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -523,49 +587,89 @@
 			<key>defaults</key>
 			<string>com.chinapost.toneenhance</string>
 			<key>key</key>
-			<string>batteryInfoBold</string>
+			<string>batteryInfoSwap</string>
 			<key>label</key>
-			<string>电池文字加粗</string>
+			<string>对调温度/电流顺序</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>defaults</key>
-			<string>com.chinapost.toneenhance</string>
-			<key>key</key>
-			<string>batteryInfoFontSize</string>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_battFontMinus</string>
 			<key>label</key>
-			<string>电池字号（8~20）</string>
-			<key>min</key>
-			<integer>8</integer>
-			<key>max</key>
-			<integer>20</integer>
-			<key>default</key>
-			<integer>12</integer>
+			<string>字号减小（-1）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSTextFieldSpecifier</string>
-			<key>default</key>
-			<string>温度 </string>
-			<key>defaults</key>
-			<string>com.chinapost.toneenhance</string>
-			<key>key</key>
-			<string>batteryTempPrefix</string>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_battFontPlus</string>
 			<key>label</key>
-			<string>温度前缀（文字或符号）</string>
+			<string>字号增大（+1）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSTextFieldSpecifier</string>
-			<key>default</key>
-			<string>电流 </string>
-			<key>defaults</key>
-			<string>com.chinapost.toneenhance</string>
-			<key>key</key>
-			<string>batteryCurrentPrefix</string>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_battWeightMinus</string>
 			<key>label</key>
-			<string>电流前缀（文字或符号）</string>
+			<string>粗细调细（-1 档）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_battWeightPlus</string>
+			<key>label</key>
+			<string>粗细调粗（+1 档）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_battPosLeft</string>
+			<key>label</key>
+			<string>位置左移（-4）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_battPosRight</string>
+			<key>label</key>
+			<string>位置右移（+4）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_battPosUp</string>
+			<key>label</key>
+			<string>位置上移（-4）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_battPosDown</string>
+			<key>label</key>
+			<string>位置下移（+4）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_battTempPrefixEdit</string>
+			<key>label</key>
+			<string>温度前缀：温度 （点此修改）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_battCurrentPrefixEdit</string>
+			<key>label</key>
+			<string>电流前缀：电流 （点此修改）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -573,7 +677,7 @@
 			<key>label</key>
 			<string>充电瓦数</string>
 			<key>footerText</key>
-			<string>接入电源时自动显示当前充电功率（电池电压 × 充电电流，单位 W），拔掉电源后自动隐藏。开启后可在充电时直接拖动文字调整位置并自动保存；字号范围 8~20，加粗、前缀修改后约 1 秒内实时生效，无需注销。</string>
+			<string>当前：字号 12 ｜ 粗细 5/10（常规） ｜ 位置 X=356 Y=2。接入电源时自动显示充电功率（W），拔掉电源自动隐藏；点下方按钮调整，约 1 秒内实时生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -589,43 +693,87 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSTextFieldSpecifier</string>
-			<key>default</key>
-			<string>充电 </string>
-			<key>defaults</key>
-			<string>com.chinapost.toneenhance</string>
-			<key>key</key>
-			<string>chargePowerPrefix</string>
-			<key>label</key>
-			<string>充电前缀（文字或符号）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
 			<string>PSSwitchCell</string>
 			<key>default</key>
-			<false/>
+			<true/>
 			<key>defaults</key>
 			<string>com.chinapost.toneenhance</string>
 			<key>key</key>
-			<string>chargePowerBold</string>
+			<string>chargePowerShowOnLockScreen</string>
 			<key>label</key>
-			<string>充电文字加粗</string>
+			<string>锁屏与通知中心显示</string>
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>defaults</key>
-			<string>com.chinapost.toneenhance</string>
-			<key>key</key>
-			<string>chargePowerFontSize</string>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_chargeFontMinus</string>
 			<key>label</key>
-			<string>充电字号（8~20）</string>
-			<key>min</key>
-			<integer>8</integer>
-			<key>max</key>
-			<integer>20</integer>
-			<key>default</key>
-			<integer>12</integer>
+			<string>字号减小（-1）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_chargeFontPlus</string>
+			<key>label</key>
+			<string>字号增大（+1）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_chargeWeightMinus</string>
+			<key>label</key>
+			<string>粗细调细（-1 档）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_chargeWeightPlus</string>
+			<key>label</key>
+			<string>粗细调粗（+1 档）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_chargePosLeft</string>
+			<key>label</key>
+			<string>位置左移（-4）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_chargePosRight</string>
+			<key>label</key>
+			<string>位置右移（+4）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_chargePosUp</string>
+			<key>label</key>
+			<string>位置上移（-4）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_chargePosDown</string>
+			<key>label</key>
+			<string>位置下移（+4）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>action</key>
+			<string>te_chargePrefixEdit</string>
+			<key>label</key>
+			<string>充电前缀：充电 （点此修改）</string>
 		</dict>
 	</array>
 </dict>
