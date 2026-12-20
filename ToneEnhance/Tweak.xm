@@ -5,6 +5,10 @@
 //   2) 桌面双击空白处锁屏（可单独关闭）
 //   3) 锁屏界面 / 通知中心双击空白处息屏（子开关）
 //   4) 点击桌面底部翻页点区域锁屏（翻页点隐藏时也生效）
+//   5) 隐藏底部 Home 横条（保留系统游戏模式的二次上滑确认手势保护）
+//   6) 隐藏锁屏 / 通知栏右上角控制中心小横条
+//   7) 文件夹背景透明化
+//   8) 从文件夹内启动 App 后自动关闭文件夹
 
 #import <UIKit/UIKit.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -727,6 +731,11 @@ static NSString * const kDisablePullSearchKey    = @"disablePullToSearch";
 static NSString * const kDisableAppLibraryKey    = @"disableAppLibrary";
 static NSString * const kTransparentDockKey      = @"transparentDock";
 static NSString * const kHideIconDotsKey         = @"hideIconUpdateDots";
+static NSString * const kHideHomeBarKey          = @"hideHomeBar";
+static NSString * const kHomeBarEdgeProtectKey   = @"homeBarEdgeProtect";
+static NSString * const kHideTopGrabberKey       = @"hideNotificationTopGrabber";
+static NSString * const kTransparentFolderKey    = @"transparentFolderBackground";
+static NSString * const kAutoCloseFolderKey      = @"autoCloseFolderAfterLaunch";
 
 // Darwin notify 状态值：0 = 未发布（按默认值），1 = NO，2 = YES
 static NSString *TENotifyStateName(NSString *key) {
@@ -1209,6 +1218,162 @@ static void TESetRecentlyUpdatedHook(id self, SEL _cmd, BOOL value) {
     if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, value);
 }
 
+#pragma mark - 新增功能：隐藏底部横条 + 系统二次上滑保护
+
+static BOOL TEHomeBarEdgeProtectEnabled(void) {
+    return TEPrefBool(kHideHomeBarKey, YES) && TEPrefBool(kHomeBarEdgeProtectKey, YES);
+}
+
+// 只把 SBHomeGrabberView 的透明度压到 0，不改 hidden 状态：
+// 系统仍认为横条存在，手势识别与 edgeProtect 二次上滑保护逻辑照常执行。
+static void TEHomeGrabberSetAlphaHook(id self, SEL _cmd, CGFloat alpha) {
+    if (TEPrefBool(kHideHomeBarKey, YES)) alpha = 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, alpha);
+}
+
+static void TEHomeGrabberDidMoveToWindowHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    if (TEPrefBool(kHideHomeBarKey, YES)) ((UIView *)self).alpha = 0.0;
+}
+
+// iOS 15 的 SBDeviceApplicationSceneHandle -isEdgeProtectEnabledForHomeGesture
+// 就是 App 通过 preferredScreenEdgesDeferringSystemGestures(.bottom) 申请的游戏模式保护。
+// 返回值被 SBDeviceApplicationSceneView（横条显隐）和
+// SBFullScreenSwitcherLiveContentOverlayCoordinator（手势是否要求二次确认）读取。
+static BOOL TESceneHandleEdgeProtectHook(id self, SEL _cmd) {
+    if (TEHomeBarEdgeProtectEnabled()) return YES;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL))orig)(self, _cmd);
+    return NO;
+}
+
+static void TEHomeGrabberSetEdgeProtectHook(id self, SEL _cmd, BOOL enabled) {
+    if (TEHomeBarEdgeProtectEnabled()) enabled = YES;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, enabled);
+}
+
+static BOOL TEHomeGrabberIsEdgeProtectHook(id self, SEL _cmd) {
+    if (TEHomeBarEdgeProtectEnabled()) return YES;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL))orig)(self, _cmd);
+    return NO;
+}
+
+#pragma mark - 新增功能：隐藏锁屏 / 通知栏右上角控制中心抓手
+
+static void TECSHideControlCenterTutors(id self) {
+    SEL sel = NSSelectorFromString(@"_setControlCenterTutorsHidden:");
+    if ([self respondsToSelector:sel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(self, sel, YES);
+    }
+}
+
+static void TECSTeachableViewDidLoadHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    if (TEPrefBool(kHideTopGrabberKey, YES)) TECSHideControlCenterTutors(self);
+}
+
+static void TECSSetTutorsHiddenHook(id self, SEL _cmd, BOOL hidden) {
+    if (TEPrefBool(kHideTopGrabberKey, YES)) hidden = YES;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, hidden);
+}
+
+static void TECSTeachableAddTutorsHook(id self, SEL _cmd) {
+    if (TEPrefBool(kHideTopGrabberKey, YES)) return;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+}
+
+#pragma mark - 新增功能：文件夹背景透明化
+
+static void TEFolderBackgroundApplyTransparent(id self) {
+    UIView *view = (UIView *)self;
+    view.alpha = 0.0;
+    view.hidden = YES;
+}
+
+static void TEFolderBgSetAlphaHook(id self, SEL _cmd, CGFloat alpha) {
+    if (TEPrefBool(kTransparentFolderKey, YES)) alpha = 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, alpha);
+}
+
+static void TEFolderBgSetHiddenHook(id self, SEL _cmd, BOOL hidden) {
+    if (TEPrefBool(kTransparentFolderKey, YES)) hidden = YES;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, hidden);
+}
+
+static void TEFolderBgDidMoveToWindowHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    if (TEPrefBool(kTransparentFolderKey, YES)) TEFolderBackgroundApplyTransparent(self);
+}
+
+static void TEFolderBgLayoutSubviewsHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    if (TEPrefBool(kTransparentFolderKey, YES)) TEFolderBackgroundApplyTransparent(self);
+}
+
+#pragma mark - 新增功能：从文件夹内启动 App 后自动关闭文件夹
+
+static void TEActivateApplicationFromIconHook(id self, SEL _cmd, id application, id icon,
+                                               long long location, id activationSettings, id actions) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) {
+        ((void (*)(id, SEL, id, id, long long, id, id))orig)(self, _cmd, application, icon,
+                                                              location, activationSettings, actions);
+    }
+    if (!TEPrefBool(kAutoCloseFolderKey, YES)) return;
+
+    Class iconControllerCls = objc_getClass("SBIconController");
+    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+    if (!iconControllerCls || ![iconControllerCls respondsToSelector:sharedSel]) return;
+    id iconController = ((id (*)(id, SEL))objc_msgSend)((id)iconControllerCls, sharedSel);
+    if (!iconController) return;
+
+    SEL openFolderSel = NSSelectorFromString(@"_openFolderController");
+    if (![iconController respondsToSelector:openFolderSel]) return;
+    id folderController = ((id (*)(id, SEL))objc_msgSend)(iconController, openFolderSel);
+    if (!folderController) return;
+
+    SEL isOpenSel = NSSelectorFromString(@"isOpen");
+    if (![folderController respondsToSelector:isOpenSel]) return;
+    if (!((BOOL (*)(id, SEL))objc_msgSend)(folderController, isOpenSel)) return;
+
+    SEL iconManagerSel = NSSelectorFromString(@"iconManager");
+    if ([iconController respondsToSelector:iconManagerSel]) {
+        id iconManager = ((id (*)(id, SEL))objc_msgSend)(iconController, iconManagerSel);
+        SEL closeSel = NSSelectorFromString(@"closeFolderAnimated:withCompletion:");
+        if (iconManager && [iconManager respondsToSelector:closeSel]) {
+            ((void (*)(id, SEL, BOOL, id))objc_msgSend)(iconManager, closeSel, YES, nil);
+            return;
+        }
+    }
+
+    SEL prepareCloseSel = NSSelectorFromString(@"prepareToClose");
+    if ([folderController respondsToSelector:prepareCloseSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(folderController, prepareCloseSel);
+    }
+    SEL closeFolderSel = NSSelectorFromString(@"_closeFolder");
+    if ([folderController respondsToSelector:closeFolderSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(folderController, closeFolderSel);
+    }
+}
+
+static void TERegisterFolderBackgroundHooks(const char *className) {
+    TEHookClassSelector(className, "setAlpha:", (IMP)TEFolderBgSetAlphaHook);
+    TEHookClassSelector(className, "setHidden:", (IMP)TEFolderBgSetHiddenHook);
+    TEHookClassSelector(className, "didMoveToWindow", (IMP)TEFolderBgDidMoveToWindowHook);
+    TEHookClassSelector(className, "layoutSubviews", (IMP)TEFolderBgLayoutSubviewsHook);
+}
+
 static void TEInstallSpringBoardFeatureHooks(void) {
     // 2. 通知栏“没有更早的通知”
     TEHookClassSelector("NCNotificationListSectionRevealHintView", "setAlpha:", (IMP)TEHintSetAlphaHook);
@@ -1266,6 +1431,25 @@ static void TEInstallSpringBoardFeatureHooks(void) {
     TEHookClassSelector("SBIconDotLabelAccessoryView", "didMoveToWindow", (IMP)TEAccDidMoveToWindowHook);
     TEHookClassSelector("SBApplication", "_isRecentlyUpdated", (IMP)TERecentlyUpdatedHook);
     TEHookClassSelector("SBApplication", "_setRecentlyUpdated:", (IMP)TESetRecentlyUpdatedHook);
+
+    // 11. 隐藏底部 Home 横条 + 系统游戏模式式的二次上滑保护
+    TEHookClassSelector("SBHomeGrabberView", "setAlpha:", (IMP)TEHomeGrabberSetAlphaHook);
+    TEHookClassSelector("SBHomeGrabberView", "didMoveToWindow", (IMP)TEHomeGrabberDidMoveToWindowHook);
+    TEHookClassSelector("SBHomeGrabberView", "setEdgeProtectEnabled:", (IMP)TEHomeGrabberSetEdgeProtectHook);
+    TEHookClassSelector("SBHomeGrabberView", "isEdgeProtectEnabled", (IMP)TEHomeGrabberIsEdgeProtectHook);
+    TEHookClassSelector("SBDeviceApplicationSceneHandle", "isEdgeProtectEnabledForHomeGesture", (IMP)TESceneHandleEdgeProtectHook);
+
+    // 12. 隐藏锁屏 / 通知栏右上角控制中心抓手（小横条）
+    TEHookClassSelector("CSTeachableMomentsContainerViewController", "viewDidLoad", (IMP)TECSTeachableViewDidLoadHook);
+    TEHookClassSelector("CSTeachableMomentsContainerViewController", "_setControlCenterTutorsHidden:", (IMP)TECSSetTutorsHiddenHook);
+    TEHookClassSelector("CSTeachableMomentsContainerView", "_addControlCenterTutors", (IMP)TECSTeachableAddTutorsHook);
+
+    // 13. 文件夹背景透明化（文件夹圆角面板 + 全屏虚化背景）
+    TERegisterFolderBackgroundHooks("SBFolderBackgroundView");
+    TERegisterFolderBackgroundHooks("SBFolderControllerBackgroundView");
+
+    // 14. 从文件夹内启动 App 后自动关闭文件夹
+    TEHookClassSelector("SBUIController", "activateApplication:fromIcon:location:activationSettings:actions:", (IMP)TEActivateApplicationFromIconHook);
 }
 #pragma mark - 入口
 

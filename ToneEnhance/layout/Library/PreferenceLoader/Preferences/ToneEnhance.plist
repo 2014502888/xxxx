@@ -261,6 +261,74 @@
 			<key>label</key>
 			<string>隐藏图标橙色内测点 / 蓝色更新点</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>横条与文件夹</string>
+			<key>footerText</key>
+			<string>隐藏底部横条后默认保留系统“游戏模式”的二次确认保护：第一次从底部上滑不会退出当前 App，第二次上滑才会返回桌面（可在下方单独关闭）。以上功能修改后建议注销 SpringBoard 生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>hideHomeBar</string>
+			<key>label</key>
+			<string>隐藏底部横条（Home 指示条）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>homeBarEdgeProtect</string>
+			<key>label</key>
+			<string>底部横条手势保护（上滑两次退出）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>hideNotificationTopGrabber</string>
+			<key>label</key>
+			<string>隐藏通知栏右上角小横条</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>transparentFolderBackground</string>
+			<key>label</key>
+			<string>文件夹背景透明化</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>autoCloseFolderAfterLaunch</string>
+			<key>label</key>
+			<string>文件夹内启动 App 自动关闭文件夹</string>
+		</dict>
 	</array>
 </dict>
 </plist>
