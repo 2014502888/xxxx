@@ -703,6 +703,81 @@ static void TEInstallGestureObservers(void) {
     });
 }
 
+#pragma mark - 调试：UI 层级 / 通知中心方法 dump（仅调试版）
+
+static void TEDebugDumpVC(UIViewController *vc, int depth, NSMutableString *out) {
+    if (!vc || depth > 8) return;
+    for (int i = 0; i < depth; i++) [out appendString:@"  "];
+    [out appendFormat:@"VC %s view=%@\n", class_getName([vc class]),
+        NSStringFromCGRect([vc.view convertRect:vc.view.bounds toView:nil])];
+    for (UIViewController *c in vc.childViewControllers) TEDebugDumpVC(c, depth + 1, out);
+    if (vc.presentedViewController) TEDebugDumpVC(vc.presentedViewController, depth + 1, out);
+}
+
+static void TEDebugDumpView(UIView *v, int depth, NSMutableString *out, int *budget) {
+    if (!v || v.hidden || v.alpha < 0.01 || depth > 7 || *budget <= 0) return;
+    (*budget)--;
+    for (int i = 0; i < depth; i++) [out appendString:@"  "];
+    [out appendFormat:@"V %s frame=%@\n", class_getName([v class]),
+        NSStringFromCGRect([v convertRect:v.bounds toView:nil])];
+    for (UIView *sub in v.subviews) TEDebugDumpView(sub, depth + 1, out, budget);
+}
+
+static void TEDebugDumpUI(void) {
+    NSMutableString *out = [NSMutableString string];
+    [out appendFormat:@"=== locked=%d ===\n", TEIsLocked()];
+    for (UIWindow *w in TEAllWindows()) {
+        [out appendFormat:@"WIN %s level=%.0f hidden=%d alpha=%.2f bounds=%@\n",
+            class_getName([w class]), w.windowLevel, w.hidden, w.alpha,
+            NSStringFromCGRect(w.bounds)];
+        if (w.rootViewController) TEDebugDumpVC(w.rootViewController, 1, out);
+        int budget = 120;
+        TEDebugDumpView(w, 1, out, &budget);
+    }
+    // 仅 dump 一次候选类的方法列表
+    static BOOL dumpedClasses = NO;
+    if (!dumpedClasses) {
+        dumpedClasses = YES;
+        int count = objc_getClassList(NULL, 0);
+        Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
+        count = objc_getClassList(classes, count);
+        for (int i = 0; i < count; i++) {
+            const char *name = class_getName(classes[i]);
+            if (!name) continue;
+            if (strstr(name, "CoverSheet") || strstr(name, "NotificationCenter") ||
+                strstr(name, "CombinedList") || strstr(name, "NotificationList")) {
+                [out appendFormat:@"CLASS %s\n", name];
+                unsigned int mcount = 0;
+                Method *methods = class_copyMethodList(classes[i], &mcount);
+                for (unsigned int j = 0; j < mcount && j < 200; j++) {
+                    [out appendFormat:@"  - %s\n", sel_getName(method_getName(methods[j]))];
+                }
+                if (methods) free(methods);
+                // 父类的重要方法
+                Class sup = class_getSuperclass(classes[i]);
+                if (sup) {
+                    methods = class_copyMethodList(sup, &mcount);
+                    [out appendFormat:@"  SUPER %s\n", class_getName(sup)];
+                    for (unsigned int j = 0; j < mcount && j < 120; j++) {
+                        [out appendFormat:@"  ^ %s\n", sel_getName(method_getName(methods[j]))];
+                    }
+                    if (methods) free(methods);
+                }
+            }
+        }
+        free(classes);
+    }
+    [out writeToFile:@"/tmp/tone_ui_dump.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+static void TEScheduleUIDump(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        @autoreleasepool { TEDebugDumpUI(); }
+        TEScheduleUIDump();
+    });
+}
+
 #pragma mark - 入口
 
 %ctor {
@@ -711,6 +786,7 @@ static void TEInstallGestureObservers(void) {
         TEInstallShotHooks();
         TEInstallPageControlHook();
         TEInstallGestureObservers();
+        TEScheduleUIDump();
 
         // 部分框架类加载略晚，补扫一次（已 hook 的会跳过）
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
