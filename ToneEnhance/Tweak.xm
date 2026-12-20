@@ -137,6 +137,8 @@ static void TESimulateLockButton(void) {
     }
 }
 
+static void TETurnScreenOff(void);
+
 static void TELockDevice(void) {
     id mgr = TELockScreenManager();
     SEL lockSel = NSSelectorFromString(@"lockUIFromSource:withOptions:");
