@@ -317,6 +317,62 @@
 			<key>label</key>
 			<string>文件夹内启动 App 自动关闭文件夹</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>锁屏相机与状态栏</string>
+			<key>footerText</key>
+			<string>禁用左滑相机后，锁屏主界面向左滑不再进入相机页面；隐藏返回导航会去掉应用间跳转后左上角“返回前一个 App”的文字；状态栏相机/麦克风提示点与控制中心顶部“相机/麦克风，最近”使用记录独立控制。以上功能修改后建议注销 SpringBoard 生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>disableLockScreenCamera</string>
+			<key>label</key>
+			<string>禁用锁屏左滑相机</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>hideBackNavigation</string>
+			<key>label</key>
+			<string>隐藏“返回前一个 App”导航</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>hidePrivacyIndicator</string>
+			<key>label</key>
+			<string>隐藏状态栏相机 / 麦克风提示点</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>hideCCSensorRecord</string>
+			<key>label</key>
+			<string>隐藏控制中心“相机 / 麦克风，最近”记录</string>
+		</dict>
 	</array>
 </dict>
 </plist>

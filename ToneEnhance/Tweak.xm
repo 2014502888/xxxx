@@ -9,6 +9,10 @@
 //   6) 隐藏锁屏 / 通知栏右上角控制中心小横条
 //   7) 文件夹背景透明化
 //   8) 从文件夹内启动 App 后自动关闭文件夹
+//   9) 禁用锁屏左滑打开相机
+//  10) 隐藏应用间跳转后状态栏左上角“返回前一个 App”文字导航
+//  11) 隐藏状态栏右上角相机 / 麦克风使用提示点
+//  12) 隐藏控制中心顶部传感器使用记录（“相机，最近”）
 
 #import <UIKit/UIKit.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -18,6 +22,7 @@
 #import <string.h>
 #import <math.h>
 #import <notify.h>
+#import <dlfcn.h>
 
 extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
 
@@ -314,11 +319,11 @@ typedef struct {
     IMP imp;
 } TEOrigHook;
 
-static TEOrigHook gOrigHooks[128];
+static TEOrigHook gOrigHooks[512];
 static int gOrigHookCount = 0;
 
 static void TERecordOrigHook(Class cls, SEL sel, IMP imp) {
-    if (gOrigHookCount >= 128) return;
+    if (gOrigHookCount >= 512) return;
     gOrigHooks[gOrigHookCount].cls = cls;
     gOrigHooks[gOrigHookCount].sel = sel;
     gOrigHooks[gOrigHookCount].imp = imp;
@@ -735,6 +740,11 @@ static NSString * const kHideHomeBarKey          = @"hideHomeBar";
 static NSString * const kHideTopGrabberKey       = @"hideNotificationTopGrabber";
 static NSString * const kTransparentFolderKey    = @"transparentFolderBackground";
 static NSString * const kAutoCloseFolderKey      = @"autoCloseFolderAfterLaunch";
+static NSString * const kDisableLSCameraKey      = @"disableLockScreenCamera";
+static NSString * const kHideBackNavKey          = @"hideBackNavigation";
+static NSString * const kHidePrivacyDotKey       = @"hidePrivacyIndicator";
+static NSString * const kHideCCSensorRecordKey   = @"hideCCSensorRecord";
+static const char * const kTERespingNotificationName = "com.chinapost.toneenhance.respring";
 
 // Darwin notify 状态值：0 = 未发布（按默认值），1 = NO，2 = YES
 static NSString *TENotifyStateName(NSString *key) {
@@ -795,6 +805,15 @@ static BOOL TEHookClassSelector(const char *className, const char *selName, IMP 
     Class cls = objc_getClass(className);
     if (!cls) return NO;
     return TEHookMethodOnClass(cls, sel_getUid(selName), replacement);
+}
+
+// 仅用于 hook 类方法（如 +isAvailableForConfiguration）；记录到元类，TEOriginalIMPFor 可正常找回原实现。
+static BOOL TEHookClassMethod(const char *className, const char *selName, IMP replacement) {
+    Class cls = objc_getClass(className);
+    if (!cls) return NO;
+    Class meta = object_getClass((id)cls);
+    if (!meta) return NO;
+    return TEHookSelectorInClass(meta, sel_getUid(selName), replacement);
 }
 
 #pragma mark - 新增功能：电话 App 隐藏个人收藏与语音信箱
@@ -886,10 +905,79 @@ static void TEPrefsSetPreferenceValueHook(id self, SEL _cmd, id value, id specif
     }
 }
 
+static void TEPrefsAddRespringButtonIfNeeded(id controller) {
+    if (!controller || ![controller isKindOfClass:[UIViewController class]]) return;
+
+    // 只给“系统增强”这个 PSListController 页面加按钮，避免影响设置里的其他页面。
+    UIViewController *vc = (UIViewController *)controller;
+    NSString *title = [vc title];
+    BOOL titleMatches = [title isKindOfClass:[NSString class]] && [title isEqualToString:@"系统增强"];
+    BOOL defaultsMatches = NO;
+    SEL specifiersSel = NSSelectorFromString(@"specifiers");
+    if ([controller respondsToSelector:specifiersSel]) {
+        id specsObj = ((id (*)(id, SEL))objc_msgSend)(controller, specifiersSel);
+        if ([specsObj isKindOfClass:[NSArray class]]) {
+            BOOL isItemsController = [NSStringFromClass([controller class]) containsString:@"PSListItemsController"];
+            if (!isItemsController) {
+                for (id spec in (NSArray *)specsObj) {
+                    SEL propertySel = NSSelectorFromString(@"propertyForKey:");
+                    if (![spec respondsToSelector:propertySel]) continue;
+                    id domain = ((id (*)(id, SEL, id))objc_msgSend)(spec, propertySel, @"defaults");
+                    if ([domain isKindOfClass:[NSString class]] && [domain isEqualToString:kTEPrefsDomain]) {
+                        defaultsMatches = YES;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (!titleMatches && !defaultsMatches) return;
+
+    static char kTEButtonAssocKey;
+    if (objc_getAssociatedObject(controller, &kTEButtonAssocKey)) return;
+
+    UINavigationItem *navItem = [vc navigationItem];
+    if (!navItem) return;
+    UIBarButtonItem *button = [[UIBarButtonItem alloc] initWithTitle:@"注销"
+                                                               style:UIBarButtonItemStylePlain
+                                                              target:controller
+                                                              action:NSSelectorFromString(@"te_respringTapped")];
+    if (!button) return;
+    [navItem setRightBarButtonItem:button animated:NO];
+    objc_setAssociatedObject(controller, &kTEButtonAssocKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [button release];
+}
+
+static void TEPrefsViewWillAppearHook(id self, SEL _cmd, BOOL animated) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, animated);
+    TEPrefsAddRespringButtonIfNeeded(self);
+}
+
+static void TEPrefsViewDidLoadHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    TEPrefsAddRespringButtonIfNeeded(self);
+}
+
+// 设置页右上角“注销”按钮：通知 SpringBoard 进程自行退出，由 launchd 立即拉起（注销 SpringBoard）。
+static void TERespingTappedAction(id self, SEL _cmd) {
+    notify_post(kTERespingNotificationName);
+}
+
 static void TEInstallPreferencesHooks(void) {
+    Class psListCls = objc_getClass("PSListController");
+    if (psListCls) {
+        SEL actionSel = NSSelectorFromString(@"te_respringTapped");
+        if (!class_getInstanceMethod(psListCls, actionSel)) {
+            class_addMethod(psListCls, actionSel, (IMP)TERespingTappedAction, "v@:");
+        }
+    }
     TEHookClassSelector("PSUIPrefsListController", "_loadThirdPartySpecifiersWithCompletion:", (IMP)TESettingsLoadThirdPartyHook);
     TEHookClassSelector("UITableView", "setSeparatorStyle:", (IMP)TESettingsSetSeparatorStyleHook);
     TEHookClassSelector("PSListController", "setPreferenceValue:specifier:", (IMP)TEPrefsSetPreferenceValueHook);
+    TEHookClassSelector("PSListController", "viewWillAppear:", (IMP)TEPrefsViewWillAppearHook);
+    TEHookClassSelector("PSListController", "viewDidLoad", (IMP)TEPrefsViewDidLoadHook);
 }
 
 #pragma mark - 新增功能：照片 App 永久删除
@@ -1403,7 +1491,218 @@ static void TERegisterFolderBackgroundHooks(const char *className) {
     TEHookClassSelector(className, "layoutSubviews", (IMP)TEFolderBgLayoutSubviewsHook);
 }
 
+#pragma mark - 新增功能：禁用锁屏左滑相机
+
+static BOOL TECameraPageAvailableHook(id self, SEL _cmd) {
+    if (TEPrefBool(kDisableLSCameraKey, YES)) return NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL))orig)(self, _cmd);
+    return YES;
+}
+
+static BOOL TEIsCameraPageController(id obj) {
+    if (!obj) return NO;
+    Class camCls = objc_getClass("SBDashBoardCameraPageViewController");
+    if (camCls && [obj isKindOfClass:camCls]) return YES;
+    NSString *name = NSStringFromClass([obj class]);
+    return [name containsString:@"CameraPage"];
+}
+
+static id TEFilterCameraPages(id pages) {
+    if (![pages isKindOfClass:[NSArray class]]) return pages;
+    NSMutableArray *filtered = [NSMutableArray arrayWithCapacity:[(NSArray *)pages count]];
+    for (id page in (NSArray *)pages) {
+        if (!TEIsCameraPageController(page)) [filtered addObject:page];
+    }
+    return filtered;
+}
+
+static id TEEligiblePagesHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    id result = orig ? ((id (*)(id, SEL))orig)(self, _cmd) : nil;
+    if (!TEPrefBool(kDisableLSCameraKey, YES)) return result;
+    return TEFilterCameraPages(result);
+}
+
+static void TESetAllowedPagesHook(id self, SEL _cmd, id pages) {
+    if (TEPrefBool(kDisableLSCameraKey, YES)) pages = TEFilterCameraPages(pages);
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, pages);
+}
+
+#pragma mark - 新增功能：隐藏返回前一个 App 文字导航
+
+static BOOL TEBreadcrumbShouldAddHook(id self, SEL _cmd, id entity, id sceneHandle, id context) {
+    if (TEPrefBool(kHideBackNavKey, YES)) return NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL, id, id, id))orig)(self, _cmd, entity, sceneHandle, context);
+    return NO;
+}
+
+static BOOL TEBreadcrumbHasHook(id self, SEL _cmd) {
+    if (TEPrefBool(kHideBackNavKey, YES)) return NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL))orig)(self, _cmd);
+    return NO;
+}
+
+static id TEBreadcrumbTitleHook(id self, SEL _cmd) {
+    if (TEPrefBool(kHideBackNavKey, YES)) return nil;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((id (*)(id, SEL))orig)(self, _cmd);
+    return nil;
+}
+
+#pragma mark - 新增功能：隐藏状态栏相机 / 麦克风提示点
+
+static void TERecordIndicatorSetVisibleHook(id self, SEL _cmd, BOOL visible) {
+    if (TEPrefBool(kHidePrivacyDotKey, YES)) visible = NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, visible);
+}
+
+static void TERecordIndicatorSetVisibleDelayHook(id self, SEL _cmd, BOOL visible, BOOL allowDelay) {
+    if (TEPrefBool(kHidePrivacyDotKey, YES)) visible = NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL, BOOL))orig)(self, _cmd, visible, allowDelay);
+}
+
+static BOOL TERecordIndicatorIsVisibleHook(id self, SEL _cmd) {
+    if (TEPrefBool(kHidePrivacyDotKey, YES)) return NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL))orig)(self, _cmd);
+    return NO;
+}
+
+static void TERecordIndicatorVCUpdateHook(id self, SEL _cmd, BOOL visible) {
+    if (TEPrefBool(kHidePrivacyDotKey, YES)) visible = NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, visible);
+}
+
+static void TERecordIndicatorVCUpdateSkipHook(id self, SEL _cmd, BOOL visible, BOOL skip) {
+    if (TEPrefBool(kHidePrivacyDotKey, YES)) visible = NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL, BOOL))orig)(self, _cmd, visible, skip);
+}
+
+static void TESensorActivityViewApplyHidden(id self) {
+    if (!TEPrefBool(kHidePrivacyDotKey, YES)) return;
+    UIView *view = (UIView *)self;
+    view.alpha = 0.0;
+    view.hidden = YES;
+}
+
+static void TESensorActivityViewSetAlphaHook(id self, SEL _cmd, CGFloat alpha) {
+    if (TEPrefBool(kHidePrivacyDotKey, YES)) alpha = 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, alpha);
+}
+
+static void TESensorActivityViewSetHiddenHook(id self, SEL _cmd, BOOL hidden) {
+    if (TEPrefBool(kHidePrivacyDotKey, YES)) hidden = YES;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, hidden);
+}
+
+static void TESensorActivityViewDidMoveHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    TESensorActivityViewApplyHidden(self);
+}
+
+static void TESensorActivityViewLayoutHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    TESensorActivityViewApplyHidden(self);
+}
+
+static CGSize TESensorActivityViewIntrinsicSizeHook(id self, SEL _cmd) {
+    if (TEPrefBool(kHidePrivacyDotKey, YES)) return CGSizeZero;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((CGSize (*)(id, SEL))orig)(self, _cmd);
+    return CGSizeZero;
+}
+
+#pragma mark - 新增功能：隐藏控制中心传感器使用记录（“相机，最近”）
+
+static void TEControlCenterSensorChangeHook(id self, SEL _cmd, id provider) {
+    if (TEPrefBool(kHideCCSensorRecordKey, YES)) return;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, provider);
+}
+
+static void TECCOverlayUpdateSensorStatusHook(id self, SEL _cmd) {
+    if (TEPrefBool(kHideCCSensorRecordKey, YES)) return;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+}
+
+static void TECCPocketAddSensorStatusHook(id self, SEL _cmd, unsigned long long type, id data) {
+    if (TEPrefBool(kHideCCSensorRecordKey, YES)) return;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, unsigned long long, id))orig)(self, _cmd, type, data);
+}
+
+static void TECCPocketSetSensorAlphaHook(id self, SEL _cmd, double alpha) {
+    if (TEPrefBool(kHideCCSensorRecordKey, YES)) alpha = 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, double))orig)(self, _cmd, alpha);
+}
+
+static void TECCPocketLayoutHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    if (TEPrefBool(kHideCCSensorRecordKey, YES)) {
+        TEApplyTransparentToIvarView(self, "_sensorStatusView");
+    }
+}
+
+static void TECCSensorStatusConfigureHook(id self, SEL _cmd, unsigned long long type, id data) {
+    if (TEPrefBool(kHideCCSensorRecordKey, YES)) return;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, unsigned long long, id))orig)(self, _cmd, type, data);
+}
+
+static void TECCSensorStatusSetDisplayingHook(id self, SEL _cmd, BOOL displaying) {
+    if (TEPrefBool(kHideCCSensorRecordKey, YES)) displaying = NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, displaying);
+}
+
+static void TECCSensorStatusApplyHidden(id self) {
+    if (!TEPrefBool(kHideCCSensorRecordKey, YES)) return;
+    UIView *view = (UIView *)self;
+    view.alpha = 0.0;
+    view.hidden = YES;
+}
+
+static void TECCSensorStatusSetAlphaHook(id self, SEL _cmd, CGFloat alpha) {
+    if (TEPrefBool(kHideCCSensorRecordKey, YES)) alpha = 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, alpha);
+}
+
+static void TECCSensorStatusSetHiddenHook(id self, SEL _cmd, BOOL hidden) {
+    if (TEPrefBool(kHideCCSensorRecordKey, YES)) hidden = YES;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, hidden);
+}
+
+static void TECCSensorStatusDidMoveHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    TECCSensorStatusApplyHidden(self);
+}
+
 static void TEInstallSpringBoardFeatureHooks(void) {
+    static BOOL sFrameworksLoaded = NO;
+    if (!sFrameworksLoaded) {
+        sFrameworksLoaded = YES;
+        dlopen("/System/Library/PrivateFrameworks/CoverSheet.framework/CoverSheet", RTLD_NOW);
+        dlopen("/System/Library/PrivateFrameworks/ControlCenterUI.framework/ControlCenterUI", RTLD_NOW);
+    }
+
     // 2. 通知栏“没有更早的通知”
     TEHookClassSelector("NCNotificationListSectionRevealHintView", "setAlpha:", (IMP)TEHintSetAlphaHook);
     TEHookClassSelector("NCNotificationListSectionRevealHintView", "setHidden:", (IMP)TEHintSetHiddenHook);
@@ -1484,13 +1783,64 @@ static void TEInstallSpringBoardFeatureHooks(void) {
 
     // 14. 从文件夹内启动 App 后自动关闭文件夹
     TEHookClassSelector("SBUIController", "activateApplication:fromIcon:location:activationSettings:actions:", (IMP)TEActivateApplicationFromIconHook);
+
+    // 15. 禁用锁屏左滑相机
+    TEHookClassMethod("SBDashBoardCameraPageViewController", "isAvailableForConfiguration", (IMP)TECameraPageAvailableHook);
+    TEHookClassSelector("CSCoverSheetViewController", "_eligiblePageViewControllers", (IMP)TEEligiblePagesHook);
+    TEHookClassSelector("CSCoverSheetViewController", "_setAllowedPageViewControllers:", (IMP)TESetAllowedPagesHook);
+
+    // 16. 隐藏应用间跳转后的“返回前一个 App”文字导航
+    TEHookClassMethod("SBDeviceApplicationSceneStatusBarBreadcrumbProvider", "_shouldAddBreadcrumbToActivatingSceneEntity:sceneHandle:withTransitionContext:", (IMP)TEBreadcrumbShouldAddHook);
+    TEHookClassSelector("SBDeviceApplicationSceneStatusBarBreadcrumbProvider", "hasBreadcrumb", (IMP)TEBreadcrumbHasHook);
+    TEHookClassSelector("SBDeviceApplicationSceneStatusBarBreadcrumbProvider", "_hasPrimaryBreadcrumb", (IMP)TEBreadcrumbHasHook);
+    TEHookClassSelector("SBDeviceApplicationSceneStatusBarBreadcrumbProvider", "_hasSecondaryBreadcrumb", (IMP)TEBreadcrumbHasHook);
+    TEHookClassSelector("SBDeviceApplicationSceneStatusBarBreadcrumbProvider", "breadcrumbTitle", (IMP)TEBreadcrumbTitleHook);
+    TEHookClassSelector("SBDeviceApplicationSceneStatusBarBreadcrumbProvider", "breadcrumbSecondaryTitle", (IMP)TEBreadcrumbTitleHook);
+
+    // 17. 隐藏状态栏相机 / 麦克风提示点
+    TEHookClassSelector("SBRecordingIndicatorManager", "setIndicatorVisible:", (IMP)TERecordIndicatorSetVisibleHook);
+    TEHookClassSelector("SBRecordingIndicatorManager", "setIndicatorVisible:allowStatusBarDelayForCameraApp:", (IMP)TERecordIndicatorSetVisibleDelayHook);
+    TEHookClassSelector("SBRecordingIndicatorManager", "isIndicatorVisible", (IMP)TERecordIndicatorIsVisibleHook);
+    TEHookClassSelector("SBRecordingIndicatorViewController", "updateIndicatorVisibility:", (IMP)TERecordIndicatorVCUpdateHook);
+    TEHookClassSelector("SBRecordingIndicatorViewController", "updateIndicatorVisibility:skipFadeOutAnimation:", (IMP)TERecordIndicatorVCUpdateSkipHook);
+    TEHookClassSelector("SBRecordingIndicatorViewController", "updateIndicatorVisibilityWithFastFadeAnimation:", (IMP)TERecordIndicatorVCUpdateHook);
+    TEHookClassSelector("_UIStatusBarSensorActivityView", "setAlpha:", (IMP)TESensorActivityViewSetAlphaHook);
+    TEHookClassSelector("_UIStatusBarSensorActivityView", "setHidden:", (IMP)TESensorActivityViewSetHiddenHook);
+    TEHookClassSelector("_UIStatusBarSensorActivityView", "didMoveToWindow", (IMP)TESensorActivityViewDidMoveHook);
+    TEHookClassSelector("_UIStatusBarSensorActivityView", "layoutSubviews", (IMP)TESensorActivityViewLayoutHook);
+    TEHookClassSelector("_UIStatusBarSensorActivityView", "intrinsicContentSize", (IMP)TESensorActivityViewIntrinsicSizeHook);
+
+    // 18. 隐藏控制中心顶部传感器使用记录（“相机，最近” / “麦克风，最近”）
+    TEHookClassSelector("SBControlCenterController", "activityDidChangeForSensorActivityDataProvider:", (IMP)TEControlCenterSensorChangeHook);
+    TEHookClassSelector("CCUIModularControlCenterOverlayViewController", "_updateSensorActivityStatusForHeaderPocketView", (IMP)TECCOverlayUpdateSensorStatusHook);
+    TEHookClassSelector("CCUIHeaderPocketView", "addSensorStatusForStatusType:sensorActivityData:", (IMP)TECCPocketAddSensorStatusHook);
+    TEHookClassSelector("CCUIHeaderPocketView", "setSensorStatusViewAlpha:", (IMP)TECCPocketSetSensorAlphaHook);
+    TEHookClassSelector("CCUIHeaderPocketView", "layoutSubviews", (IMP)TECCPocketLayoutHook);
+    TEHookClassSelector("CCUISensorStatusView", "configureStatusForSensorType:sensorActivityData:", (IMP)TECCSensorStatusConfigureHook);
+    TEHookClassSelector("CCUISensorStatusView", "setDisplayingSensorStatus:", (IMP)TECCSensorStatusSetDisplayingHook);
+    TEHookClassSelector("CCUISensorStatusView", "setAlpha:", (IMP)TECCSensorStatusSetAlphaHook);
+    TEHookClassSelector("CCUISensorStatusView", "setHidden:", (IMP)TECCSensorStatusSetHiddenHook);
+    TEHookClassSelector("CCUISensorStatusView", "didMoveToWindow", (IMP)TECCSensorStatusDidMoveHook);
 }
 #pragma mark - 入口
+
+static void TERegisterRespringListener(void) {
+    static BOOL registered = NO;
+    if (registered) return;
+    registered = YES;
+    static int sRespringToken = 0;
+    notify_register_dispatch(kTERespingNotificationName, &sRespringToken, dispatch_get_main_queue(), ^(int token) {
+        (void)token;
+        // SpringBoard 退出后由 launchd 立即重新拉起，等同于注销 SpringBoard
+        _exit(0);
+    });
+}
 
 %ctor {
     @autoreleasepool {
         NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
         if ([bid isEqualToString:@"com.apple.springboard"]) {
+            TERegisterRespringListener();
             TEPublishPhoneStates();
             TEInstallAudioHooks();
             TEInstallShotHooks();
@@ -1515,6 +1865,10 @@ static void TEInstallSpringBoardFeatureHooks(void) {
         } else if ([bid isEqualToString:@"com.apple.Preferences"]) {
             TEPublishPhoneStates();
             TEInstallPreferencesHooks();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                TEInstallPreferencesHooks();
+            });
         } else if ([bid isEqualToString:@"com.apple.mobileslideshow"]) {
             TEInstallPhotosHooks();
         }
