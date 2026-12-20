@@ -159,6 +159,7 @@ static void TELockDevice(void) {
 #pragma mark - 截图：静音 / 震动 / 隐藏闪屏与预览
 
 static CFAbsoluteTime gLastShotFeedback = 0;
+static UIImpactFeedbackGenerator *gShotHeavyGen = nil;
 
 typedef void (*TEPlaySystemSoundFunc)(SystemSoundID);
 typedef void (*TEPlaySystemSoundCompletionFunc)(SystemSoundID, void (^)(void));
@@ -260,30 +261,29 @@ static void TEShotFeedbackOnce(void) {
     if (now - gLastShotFeedback < 0.7) return;
     gLastShotFeedback = now;
 
-    // 震动强度 1~5 档：每次触发时实时读取偏好，设置里改动后立即生效，无需注销 SpringBoard
-    //   1 很轻 (Light 0.5) / 2 轻 (Light 1.0，等于 v1.1.1) / 3 适中 (Medium 0.55)
-    //   4 强 (Medium 0.85，默认) / 5 很强 (Heavy 1.0)
-    int level = TEPrefInt(kVibrationKey, 4);
-    if (level < 1) level = 1;
-    if (level > 5) level = 5;
+    // 震动强度 5~10 档：每次触发时实时读取偏好，设置里改动后立即生效，无需注销 SpringBoard
+    //   5 档 = 单次最强震动（Heavy 1.0，等于上一版的 5 档），作为最轻档
+    //   6~10 档 = 在 5 档基础上依次叠加 2~6 次同强度强震（间隔约 70ms）
+    int level = TEPrefInt(kVibrationKey, 7);
+    if (level < 5) level = 5;
+    if (level > 10) level = 10;
+    int pulseCount = level - 4; // 5→1 次 ... 10→6 次
 
     void (^haptic)(void) = ^{
-        UIImpactFeedbackStyle style = UIImpactFeedbackStyleMedium;
-        CGFloat intensity = 0.85;
-        switch (level) {
-            case 1: style = UIImpactFeedbackStyleLight;  intensity = 0.50; break;
-            case 2: style = UIImpactFeedbackStyleLight;  intensity = 1.00; break;
-            case 3: style = UIImpactFeedbackStyleMedium; intensity = 0.55; break;
-            case 4: style = UIImpactFeedbackStyleMedium; intensity = 0.85; break;
-            default: style = UIImpactFeedbackStyleHeavy; intensity = 1.00; break;
+        if (!gShotHeavyGen) {
+            gShotHeavyGen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy];
         }
-        UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:style];
-        [gen prepare];
+        [gShotHeavyGen prepare];
         SEL intensitySel = NSSelectorFromString(@"impactOccurredWithIntensity:");
-        if ([gen respondsToSelector:intensitySel]) {
-            ((void (*)(id, SEL, CGFloat))objc_msgSend)(gen, intensitySel, intensity);
-        } else {
-            [gen impactOccurred];
+        for (int i = 0; i < pulseCount; i++) {
+            int64_t when = (int64_t)(i * 0.07 * NSEC_PER_SEC);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, when), dispatch_get_main_queue(), ^{
+                if ([gShotHeavyGen respondsToSelector:intensitySel]) {
+                    ((void (*)(id, SEL, CGFloat))objc_msgSend)(gShotHeavyGen, intensitySel, 1.0);
+                } else {
+                    [gShotHeavyGen impactOccurred];
+                }
+            });
         }
     };
     if ([NSThread isMainThread]) {

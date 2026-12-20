@@ -19,7 +19,7 @@
 			<key>label</key>
 			<string>截图</string>
 			<key>footerText</key>
-			<string>截图时关闭相机音效、闪屏和左下角预览，只保留震动提示。</string>
+			<string>截图时关闭相机音效、闪屏和左下角预览，只保留震动提示。震动强度以 5 档（最强单次震动）为最轻，6~10 档每档多叠加一次强震，默认 7 档；改动立即生效，无需注销 SpringBoard。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -35,33 +35,35 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSGroupCell</string>
+			<string>PSLinkListCell</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
 			<key>label</key>
-			<string>截图震动强度（1 最轻 ~ 5 最强）</string>
-			<key>footerText</key>
-			<string>默认 4（强）。拖动后立即生效，无需注销 SpringBoard。</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSSliderCell</string>
-			<key>default</key>
-			<integer>4</integer>
+			<string>震动强度</string>
 			<key>defaults</key>
 			<string>com.chinapost.toneenhance</string>
 			<key>key</key>
 			<string>shotVibrationLevel</string>
-			<key>label</key>
-			<string>截图震动强度</string>
-			<key>min</key>
-			<real>1</real>
-			<key>max</key>
-			<real>5</real>
-			<key>isSegmented</key>
-			<true/>
-			<key>segmentCount</key>
-			<integer>5</integer>
-			<key>showValue</key>
-			<false/>
+			<key>default</key>
+			<integer>7</integer>
+			<key>validTitles</key>
+			<array>
+				<string>5 档 · 单次强震（最轻）</string>
+				<string>6 档 · 2 次叠加</string>
+				<string>7 档 · 3 次叠加（默认）</string>
+				<string>8 档 · 4 次叠加</string>
+				<string>9 档 · 5 次叠加</string>
+				<string>10 档 · 6 次叠加（最强）</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>5</integer>
+				<integer>6</integer>
+				<integer>7</integer>
+				<integer>8</integer>
+				<integer>9</integer>
+				<integer>10</integer>
+			</array>
 		</dict>
 		<dict>
 			<key>cell</key>
