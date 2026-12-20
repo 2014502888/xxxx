@@ -25,6 +25,31 @@ static void TEPLog(const char *msg) {
     if (f) { fputs(msg, f); fputc('\n', f); fclose(f); }
 }
 
+static void TEDumpSearchClasses(void) {
+    NSString *path = @"/var/mobile/Library/Preferences/tone_p8_classes.txt";
+    FILE *f = fopen(path.UTF8String, "w");
+    if (!f) return;
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) { fclose(f); return; }
+    Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
+    if (!classes) { fclose(f); return; }
+    count = objc_getClassList(classes, count);
+    for (int i = 0; i < count; i++) {
+        const char *name = class_getName(classes[i]);
+        if (!name) continue;
+        if (!strstr(name, "Search") && !strstr(name, "Spotlight") && !strstr(name, "HomeScreen")) continue;
+        fprintf(f, "\nCLASS %s : %s\n", name, class_getName(class_getSuperclass(classes[i])));
+        unsigned int mc = 0;
+        Method *ms = class_copyMethodList(classes[i], &mc);
+        for (unsigned int j = 0; j < mc && j < 120; j++) {
+            fprintf(f, "  - %s [%s]\n", sel_getName(method_getName(ms[j])), method_getTypeEncoding(ms[j]));
+        }
+        if (ms) free(ms);
+    }
+    free(classes);
+    fclose(f);
+}
+
 static NSString * const kTEPrefsDomain = @"com.chinapost.toneenhance";
 static NSString * const kShotKey         = @"shotEnhance";
 static NSString * const kDoubleHomeKey   = @"doubleTapLockHome";
@@ -1214,6 +1239,10 @@ static void TEInstallSpringBoardFeatureHooks(void) {
             TEInstallPageControlHook();
             TEInstallGestureObservers();
             TEInstallSpringBoardFeatureHooks();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                TEDumpSearchClasses();
+            });
 
             // 部分框架类加载略晚，补扫（已 hook 的会跳过）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
