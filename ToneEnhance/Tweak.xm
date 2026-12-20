@@ -907,11 +907,21 @@ static id TESettingsAppsListSpecifiersHook(id self, SEL _cmd) {
         UIViewController *vc = (UIViewController *)self;
         if (![[vc title] isEqualToString:@"应用设置"]) vc.title = @"应用设置";
     }
-    id specs = nil;
+    NSArray *specs = nil;
     @synchronized((id)objc_getClass("PSSpecifier")) {
         specs = gTEThirdPartySpecifiers ? [[gTEThirdPartySpecifiers retain] autorelease] : [NSArray array];
     }
-    // 返回 retain/autorelease 后的数组，避免 PSListController 持有后我们缓存的数组被提前释放。
+    // PSListController 内部表格数据源直接读取 _specifiers ivar；只重写 specifiers 方法而不写回 ivar 会显示空白页。
+    Class psListCls = objc_getClass("PSListController");
+    Ivar specsIvar = psListCls ? class_getInstanceVariable(psListCls, "_specifiers") : NULL;
+    if (specsIvar) {
+        id old = object_getIvar(self, specsIvar);
+        if (old != specs) {
+            [specs retain];
+            object_setIvar(self, specsIvar, specs);
+            [old release];
+        }
+    }
     return specs;
 }
 
@@ -936,55 +946,25 @@ static Class TETeAppsListControllerClass(void) {
 }
 
 static id TECreateAppsFolderSpecifierFrom(NSArray *thirdParty) {
+    (void)thirdParty;
     Class listCls = TETeAppsListControllerClass();
     if (!listCls) return nil;
 
     Class specCls = objc_getClass("PSSpecifier");
     if (!specCls) return nil;
 
-    // 优先复制系统已经生成好的一个第三方 App specifier 作为模板，保留合法的 cellType 等字段；
-    // 再把显示名、id、点击目标控制器改成我们的“应用设置”入口。
-    id baseSpec = nil;
-    SEL cellTypeSel = NSSelectorFromString(@"cellType");
-    for (id candidate in thirdParty) {
-        if (![candidate isKindOfClass:NSObject.class]) continue;
-        if ([candidate respondsToSelector:cellTypeSel]) {
-            long long ct = ((long long (*)(id, SEL))objc_msgSend)(candidate, cellTypeSel);
-            if (ct == 0) continue; // group specifier
-        }
-        baseSpec = candidate;
-        break;
-    }
-    if (!baseSpec) baseSpec = [thirdParty firstObject];
+    SEL createSel = NSSelectorFromString(@"preferenceSpecifierNamed:target:set:get:detail:cell:edit:");
+    if (![(id)specCls respondsToSelector:createSel]) return nil;
 
-    id spec = nil;
-    SEL cloneSel = NSSelectorFromString(@"specifierWithSpecifier:");
-    if (baseSpec && [(id)specCls respondsToSelector:cloneSel]) {
-        spec = ((id (*)(id, SEL, id))objc_msgSend)((id)specCls, cloneSel, baseSpec);
-    }
-    if (!spec) {
-        SEL createSel = NSSelectorFromString(@"preferenceSpecifierNamed:target:set:get:detail:cell:edit:");
-        if (![(id)specCls respondsToSelector:createSel]) return nil;
-        spec = ((id (*)(id, SEL, id, id, SEL, SEL, Class, long long, Class))objc_msgSend)(
-            (id)specCls, createSel, @"应用设置", nil, (SEL)0, (SEL)0, listCls, 1LL, Nil);
-    }
+    // 直接新建独立的入口 specifier，不复制第三方 App 的模板，避免带出第一个 App 的 bundle/图标。
+    id spec = ((id (*)(id, SEL, id, id, SEL, SEL, Class, long long, Class))objc_msgSend)(
+        (id)specCls, createSel, @"应用设置", nil, (SEL)0, (SEL)0, listCls, 1LL, Nil);
     if (!spec) return nil;
 
-    SEL setNameSel = NSSelectorFromString(@"setName:");
-    if ([spec respondsToSelector:setNameSel]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(spec, setNameSel, @"应用设置");
-    }
-    SEL setDetailSel = NSSelectorFromString(@"setDetailControllerClass:");
-    if ([spec respondsToSelector:setDetailSel]) {
-        ((void (*)(id, SEL, Class))objc_msgSend)(spec, setDetailSel, listCls);
-    }
     SEL setPropSel = NSSelectorFromString(@"setProperty:forKey:");
     if ([spec respondsToSelector:setPropSel]) {
         ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, @"应用设置", @"label");
         ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, @"TEAppsSettingsEntry", @"id");
-        // 不沿用被复制 App 的图标，保持普通设置入口样式。
-        ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, nil, @"icon");
-        ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, nil, @"iconImage");
     }
     return spec;
 }
