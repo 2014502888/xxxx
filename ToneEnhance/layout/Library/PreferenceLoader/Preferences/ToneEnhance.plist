@@ -109,6 +109,158 @@
 			<key>label</key>
 			<string>点击翻页点区域锁屏</string>
 		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>系统功能</string>
+			<key>footerText</key>
+			<string>以下功能默认开启；部分与桌面布局相关的功能（负一屏、下拉搜索、资源库、Dock 透明、图标小点等）修改后需要注销 SpringBoard 生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>hidePhoneFavorites</string>
+			<key>label</key>
+			<string>电话 App 隐藏个人收藏</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>hidePhoneVoicemail</string>
+			<key>label</key>
+			<string>电话 App 隐藏语音信箱</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>hideNoOlderNotifications</string>
+			<key>label</key>
+			<string>通知栏隐藏“没有更早的通知”</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>hideSettingsAppList</string>
+			<key>label</key>
+			<string>设置 App 隐藏底部 App 列表</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>hideSettingsSeparators</string>
+			<key>label</key>
+			<string>设置 App 隐藏列表分割线</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>photoPermanentDelete</string>
+			<key>label</key>
+			<string>照片 App 永久删除</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>ccRealToggleWiFiBT</string>
+			<key>label</key>
+			<string>控制中心 Wi‑Fi / 蓝牙同步关闭设置项</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>disableTodayView</string>
+			<key>label</key>
+			<string>禁用桌面今日视图（负一屏）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>disablePullToSearch</string>
+			<key>label</key>
+			<string>禁用桌面下拉搜索</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>disableAppLibrary</string>
+			<key>label</key>
+			<string>禁用桌面资源库</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>transparentDock</string>
+			<key>label</key>
+			<string>桌面 Dock 背景透明</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>hideIconUpdateDots</string>
+			<key>label</key>
+			<string>隐藏图标橙色内测点 / 蓝色更新点</string>
+		</dict>
 	</array>
 </dict>
 </plist>
