@@ -1,0 +1,9 @@
+Package: com.chinapost.nolscamera
+Name: 隐藏锁屏相机
+Version: 1.0.0
+Architecture: iphoneos-arm64e
+Description: 隐藏锁屏右下角的相机快捷按钮，保留手电筒，左滑启动相机不受影响。
+Maintainer: chinapost
+Author: chinapost
+Section: Tweaks
+Depends: mobilesubstrate, firmware (>= 15.0)
