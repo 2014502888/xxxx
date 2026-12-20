@@ -1,6 +1,6 @@
 Package: com.chinapost.toneenhance
 Name: 系统增强
-Version: 2.0.5
+Version: 2.0.6
 Architecture: iphoneos-arm64e
 Description: 精简版系统增强：截图静音/无预览/震动提示（强度可调）；桌面双击空白处锁屏；锁屏与通知中心双击息屏；点击翻页点区域锁屏；电话隐藏个人收藏/语音信箱；通知栏隐藏更早通知提示；设置隐藏第三方App列表/分割线；照片永久删除；控制中心Wi-Fi/蓝牙真正关闭；禁用负一屏/下拉搜索/资源库；Dock透明；隐藏图标橙蓝小点。
 Maintainer: chinapost

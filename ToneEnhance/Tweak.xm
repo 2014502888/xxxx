@@ -997,15 +997,43 @@ static void TEWiFiForceOff(void) {
     }
 }
 
+static void TEWiFiForceOn(void) {
+    id mgr = TESharedInstanceOfClass("SBWiFiManager");
+    if (!mgr) return;
+    SEL sel = NSSelectorFromString(@"setWiFiEnabled:");
+    if ([mgr respondsToSelector:sel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(mgr, sel, YES);
+    }
+}
+
+static void TEWiFiTestLog(NSString *line) {
+    NSString *p = @"/var/mobile/Library/Preferences/tone_wifi_test.txt";
+    FILE *f = fopen(p.UTF8String, "a");
+    if (f) { fputs(line.UTF8String, f); fputc('\n', f); fclose(f); }
+}
+
 static void TEWiFiPerformActionHook(id self, SEL _cmd, id completion) {
     BOOL wasOn = TEWiFiIsOn();
+    TEWiFiTestLog([NSString stringWithFormat:@"hook enter wasOn=%d", wasOn]);
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, completion);
 
     if (wasOn && TEPrefBool(kCCRealToggleKey, YES)) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
+            TEWiFiTestLog([NSString stringWithFormat:@"after orig isOn=%d", TEWiFiIsOn()]);
             if (TEWiFiIsOn()) TEWiFiForceOff();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                TEWiFiTestLog([NSString stringWithFormat:@"after forceOff isOn=%d", TEWiFiIsOn()]);
+                if ([[NSFileManager defaultManager] fileExistsAtPath:@"/var/mobile/Library/Preferences/tone_wifi_restore"]) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{
+                        TEWiFiForceOn();
+                        TEWiFiTestLog([NSString stringWithFormat:@"after autoRestore isOn=%d", TEWiFiIsOn()]);
+                    });
+                }
+            });
         });
     }
 }
@@ -1045,6 +1073,13 @@ static void TEBluetoothActionHook(id self, SEL _cmd, id completion) {
 
 static BOOL TEPolicyTodayAllowedHook(id self, SEL _cmd, id *explanation) {
     if (TEPrefBool(kDisableTodayViewKey, YES)) return NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL, id *))orig)(self, _cmd, explanation);
+    return YES;
+}
+
+static BOOL TEPolicySpotlightAllowedHook(id self, SEL _cmd, id *explanation) {
+    if (TEPrefBool(kDisablePullSearchKey, YES)) return NO;
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) return ((BOOL (*)(id, SEL, id *))orig)(self, _cmd, explanation);
     return YES;
@@ -1137,6 +1172,7 @@ static void TEInstallSpringBoardFeatureHooks(void) {
     TEHookClassSelector("SBMainDisplayPolicyAggregator", "_allowsCapabilityLockScreenTodayViewWithExplanation:", (IMP)TEPolicyTodayAllowedHook);
 
     // 7. 禁用桌面下拉搜索
+    TEHookClassSelector("SBMainDisplayPolicyAggregator", "_allowsCapabilitySpotlightWithExplanation:", (IMP)TEPolicySpotlightAllowedHook);
     TEHookClassSelector("SBTodayViewController", "spotlightPresenterAllowsPullToSearch:", (IMP)TEPullSearchAllowedHook);
     TEHookClassSelector("CSCoverSheetViewController", "spotlightPresenterAllowsPullToSearch:", (IMP)TEPullSearchAllowedHook);
     TEHookClassSelector("SBTodayViewSpotlightPresenter", "_setUpSearchBar", (IMP)TESearchNoOpHook);
