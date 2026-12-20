@@ -1129,6 +1129,18 @@ static void TESearchNoOpArgHook(id self, SEL _cmd, id arg) {
     if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, arg);
 }
 
+static void TESearchGestureSetDisabledHook(id self, SEL _cmd, BOOL disabled, id reason) {
+    if (TEPrefBool(kDisablePullSearchKey, YES)) disabled = YES;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL, id))orig)(self, _cmd, disabled, reason);
+}
+
+static void TESearchGestureRevealHook(id self, SEL _cmd, BOOL animated) {
+    if (TEPrefBool(kDisablePullSearchKey, YES)) return;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, animated);
+}
+
 static BOOL TEAppLibraryBoolNO(id self, SEL _cmd) {
     if (TEPrefBool(kDisableAppLibraryKey, YES)) return NO;
     IMP orig = TEOriginalIMPFor(self, _cmd);
@@ -1202,6 +1214,8 @@ static void TEInstallSpringBoardFeatureHooks(void) {
     TEHookClassSelector("CSCoverSheetViewController", "spotlightPresenterAllowsPullToSearch:", (IMP)TEPullSearchAllowedHook);
     TEHookClassSelector("SBTodayViewSpotlightPresenter", "_setUpSearchBar", (IMP)TESearchNoOpHook);
     TEHookClassSelector("SBTodayViewSpotlightPresenter", "_beginRequiringSearchBarPortalViewForReason:", (IMP)TESearchNoOpArgHook);
+    TEHookClassSelector("SBSearchGesture", "setDisabled:forReason:", (IMP)TESearchGestureSetDisabledHook);
+    TEHookClassSelector("SBSearchGesture", "revealAnimated:", (IMP)TESearchGestureRevealHook);
 
     // 8. 禁用桌面资源库
     TEHookClassSelector("SBIconController", "isAppLibraryAllowed", (IMP)TEAppLibraryBoolNO);
