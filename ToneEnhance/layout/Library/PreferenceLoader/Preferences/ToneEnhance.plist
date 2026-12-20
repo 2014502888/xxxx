@@ -19,7 +19,7 @@
 			<key>label</key>
 			<string>截图</string>
 			<key>footerText</key>
-			<string>截图时关闭相机音效、闪屏和左下角预览，只保留震动提示。</string>
+			<string>截图时关闭相机音效、闪屏和左下角预览，只保留震动提示。震动强度 1 最轻、5 最强（默认 4），改动立即生效，无需注销 SpringBoard。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -32,6 +32,28 @@
 			<string>shotEnhance</string>
 			<key>label</key>
 			<string>截图静音 / 无预览 / 震动</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>default</key>
+			<integer>4</integer>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>shotVibrationLevel</string>
+			<key>label</key>
+			<string>截图震动强度</string>
+			<key>min</key>
+			<real>1</real>
+			<key>max</key>
+			<real>5</real>
+			<key>isSegmented</key>
+			<true/>
+			<key>segmentCount</key>
+			<integer>5</integer>
+			<key>showValue</key>
+			<false/>
 		</dict>
 		<dict>
 			<key>cell</key>

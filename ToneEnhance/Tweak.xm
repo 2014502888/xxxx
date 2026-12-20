@@ -1,7 +1,7 @@
 // 系统增强 (ToneEnhance)
 // 适配：iPhone 13 Pro Max / iOS 15.0.2 / Dopamine RootHide
 // 功能：
-//   1) 截图：无预览、无声音、无闪屏，仅震动提示
+//   1) 截图：无预览、无声音、无闪屏，仅震动提示（5 档强度可调）
 //   2) 桌面双击空白处锁屏（可单独关闭）
 //   3) 锁屏界面双击空白处息屏（子开关）
 //   4) 点击桌面底部翻页点区域锁屏（翻页点隐藏时也生效）
@@ -20,6 +20,7 @@ static NSString * const kShotKey         = @"shotEnhance";
 static NSString * const kDoubleHomeKey   = @"doubleTapLockHome";
 static NSString * const kDoubleLockKey   = @"doubleTapLockScreen";
 static NSString * const kPageDotKey      = @"pageDotTapLock";
+static NSString * const kVibrationKey    = @"shotVibrationLevel";
 
 #pragma mark - 偏好读取
 
@@ -35,6 +36,25 @@ static BOOL TEPrefBool(NSString *key, BOOL defaultValue) {
     } else if (type == CFNumberGetTypeID()) {
         int n = 0;
         if (CFNumberGetValue((CFNumberRef)value, kCFNumberIntType, &n)) result = (n != 0);
+    }
+    CFRelease(value);
+    return result;
+}
+
+static int TEPrefInt(NSString *key, int defaultValue) {
+    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                        (__bridge CFStringRef)kTEPrefsDomain);
+    if (!value) return defaultValue;
+
+    int result = defaultValue;
+    CFTypeID type = CFGetTypeID(value);
+    if (type == CFNumberGetTypeID()) {
+        int n = defaultValue;
+        if (CFNumberGetValue((CFNumberRef)value, kCFNumberIntType, &n)) result = n;
+    } else if (type == CFBooleanGetTypeID()) {
+        result = CFBooleanGetValue((CFBooleanRef)value) ? 1 : 0;
+    } else if (type == CFStringGetTypeID()) {
+        result = [(__bridge NSString *)value intValue];
     }
     CFRelease(value);
     return result;
@@ -237,11 +257,31 @@ static void TEShotFeedbackOnce(void) {
     if (now - gLastShotFeedback < 0.7) return;
     gLastShotFeedback = now;
 
-    // 轻量触感（Light Impact），比 kSystemSoundID_Vibrate 的长震动柔和很多
+    // 震动强度 1~5 档：每次触发时实时读取偏好，设置里改动后立即生效，无需注销 SpringBoard
+    //   1 很轻 (Light 0.5) / 2 轻 (Light 1.0，等于 v1.1.1) / 3 适中 (Medium 0.55)
+    //   4 强 (Medium 0.85，默认) / 5 很强 (Heavy 1.0)
+    int level = TEPrefInt(kVibrationKey, 4);
+    if (level < 1) level = 1;
+    if (level > 5) level = 5;
+
     void (^haptic)(void) = ^{
-        UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        UIImpactFeedbackStyle style = UIImpactFeedbackStyleMedium;
+        CGFloat intensity = 0.85;
+        switch (level) {
+            case 1: style = UIImpactFeedbackStyleLight;  intensity = 0.50; break;
+            case 2: style = UIImpactFeedbackStyleLight;  intensity = 1.00; break;
+            case 3: style = UIImpactFeedbackStyleMedium; intensity = 0.55; break;
+            case 4: style = UIImpactFeedbackStyleMedium; intensity = 0.85; break;
+            default: style = UIImpactFeedbackStyleHeavy; intensity = 1.00; break;
+        }
+        UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:style];
         [gen prepare];
-        [gen impactOccurred];
+        SEL intensitySel = NSSelectorFromString(@"impactOccurredWithIntensity:");
+        if ([gen respondsToSelector:intensitySel]) {
+            ((void (*)(id, SEL, CGFloat))objc_msgSend)(gen, intensitySel, intensity);
+        } else {
+            [gen impactOccurred];
+        }
     };
     if ([NSThread isMainThread]) {
         haptic();
