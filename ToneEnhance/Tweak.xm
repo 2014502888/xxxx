@@ -237,7 +237,17 @@ static void TEShotFeedbackOnce(void) {
     if (now - gLastShotFeedback < 0.7) return;
     gLastShotFeedback = now;
 
-    AudioServicesPlaySystemSound(kSystemSoundID_Vibrate);
+    // 轻量触感（Light Impact），比 kSystemSoundID_Vibrate 的长震动柔和很多
+    void (^haptic)(void) = ^{
+        UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [gen prepare];
+        [gen impactOccurred];
+    };
+    if ([NSThread isMainThread]) {
+        haptic();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), haptic);
+    }
 
     NSArray<NSNumber *> *delays = @[@0.04, @0.12, @0.25, @0.50, @0.90, @1.30];
     for (NSNumber *delay in delays) {
@@ -389,6 +399,49 @@ static void TEInstallShotHooks(void) {
         TEHookSelectorInClass(sbCls, NSSelectorFromString(@"takeScreenshot"), (IMP)TETakeScreenshotHook);
         TEHookSelectorInClass(sbCls, NSSelectorFromString(@"_handleScreenShotShortcut:"), (IMP)TEHandleShotShortcutHook);
     }
+}
+
+#pragma mark - 翻页点：屏蔽原始点击翻页
+
+static IMP gPageControlOrigHitTest = NULL;
+
+// 对 SBIconListPageControl 的命中测试返回 nil：
+// 触摸不再交给翻页点控件（不会触发原始切页），但全屏窗口上的手势识别器仍能收到这次点击并锁屏。
+static UIView *TEPageControlHitTest(id self, SEL _cmd, CGPoint point, id event) {
+    if (TEPrefBool(kPageDotKey, YES)) {
+        return nil;
+    }
+    if (gPageControlOrigHitTest) {
+        return ((UIView *(*)(id, SEL, CGPoint, id))gPageControlOrigHitTest)(self, _cmd, point, event);
+    }
+    return nil;
+}
+
+static void TEInstallPageControlHook(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+
+    Class cls = objc_getClass("SBIconListPageControl");
+    if (!cls) return;
+
+    SEL sel = NSSelectorFromString(@"hitTest:withEvent:");
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+
+    IMP currentImp = method_getImplementation(m);
+    Class superCls = class_getSuperclass(cls);
+    Method superMethod = superCls ? class_getInstanceMethod(superCls, sel) : NULL;
+    IMP superImp = superMethod ? method_getImplementation(superMethod) : NULL;
+
+    if (superImp && currentImp == superImp) {
+        // 自身没有实现 hitTest:withEvent:，只在 SBIconListPageControl 上新增一个覆盖方法
+        gPageControlOrigHitTest = superImp;
+        class_addMethod(cls, sel, (IMP)TEPageControlHitTest, method_getTypeEncoding(superMethod));
+    } else {
+        gPageControlOrigHitTest = currentImp;
+        method_setImplementation(m, (IMP)TEPageControlHitTest);
+    }
+    installed = YES;
 }
 
 #pragma mark - 手势：双击锁屏 / 点击翻页点锁屏
@@ -577,6 +630,7 @@ static void TEAttachGesturesToWindow(UIWindow *window) {
 }
 
 static void TESetupGesturesNow(void) {
+    TEInstallPageControlHook();
     for (UIWindow *window in TEAllWindows()) {
         TEAttachGesturesToWindow(window);
     }
@@ -612,12 +666,14 @@ static void TEInstallGestureObservers(void) {
     @autoreleasepool {
         TEInstallAudioHooks();
         TEInstallShotHooks();
+        TEInstallPageControlHook();
         TEInstallGestureObservers();
 
         // 部分框架类加载略晚，补扫一次（已 hook 的会跳过）
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             TEInstallShotHooks();
+            TEInstallPageControlHook();
         });
     }
 }
