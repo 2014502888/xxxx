@@ -827,11 +827,14 @@ static void TEDebugDumpClassesOnce(void) {
         if (!name) continue;
         if (strstr(name, "CoverSheet") || strstr(name, "NotificationCenter") ||
             strstr(name, "CombinedList") || strstr(name, "NotificationList") ||
-            strstr(name, "DashBoard")) {
+            strstr(name, "DashBoard") || strstr(name, "Backlight") ||
+            strstr(name, "LockScreenManager") || strstr(name, "ScreenSleep") ||
+            strstr(name, "IdleTimer") || strcmp(name, "SpringBoard") == 0) {
             [out appendFormat:@"CLASS %s\n", name];
             unsigned int mcount = 0;
             Method *methods = class_copyMethodList(classes[i], &mcount);
-            for (unsigned int j = 0; j < mcount && j < 300; j++) {
+            unsigned int lim = (strcmp(name, "SpringBoard") == 0) ? 1500 : 300;
+            for (unsigned int j = 0; j < mcount && j < lim; j++) {
                 [out appendFormat:@"  - %s\n", sel_getName(method_getName(methods[j]))];
             }
             if (methods) free(methods);
@@ -859,13 +862,17 @@ static void TEScheduleUIDump(void) {
                 Class csWinCls = objc_getClass("SBCoverSheetWindow");
                 for (UIWindow *w in TEAllWindows()) {
                     if (csWinCls && [w isKindOfClass:csWinCls]) {
+                        CGPoint pt = CGPointMake(214, 650);
+                        UIView *hit = [w hitTest:pt withEvent:nil];
+                        BOOL prefLock = TEPrefBool(kDoubleLockKey, YES);
+                        BOOL blocked = TEHitIsBlockedForDoubleTap(hit, TEIsLocked());
                         NSString *path = @"/tmp/tone_selftest_result.txt";
-                        NSString *info = [NSString stringWithFormat:@"before locked=%d screen=%.1f\n",
-                                          TEIsLocked(), [UIScreen mainScreen].brightness];
+                        NSString *info = [NSString stringWithFormat:
+                            @"before locked=%d prefLock=%d hit=%s blocked=%d\n",
+                            TEIsLocked(), prefLock, hit ? class_getName([hit class]) : "(nil)", blocked];
                         [info writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
-                        TEHandleDoubleTapAtPoint(w, CGPointMake(214, 650));
-                        NSString *after = [NSString stringWithFormat:@"before locked=%d screen=%.1f\nafter locked=%d\n",
-                                           TEIsLocked(), [UIScreen mainScreen].brightness, TEIsLocked()];
+                        TEHandleDoubleTapAtPoint(w, pt);
+                        NSString *after = [info stringByAppendingFormat:@"called; after locked=%d\n", TEIsLocked()];
                         [after writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
                         break;
                     }
