@@ -980,21 +980,59 @@ static void TEWiFiForceOff(void) {
     if ([mgr respondsToSelector:sel]) {
         ((void (*)(id, SEL, BOOL))objc_msgSend)(mgr, sel, NO);
     }
-}
-
-static void TEWiFiPerformActionHook(id self, SEL _cmd, id completion) {
-    BOOL wasOn = TEWiFiIsOn();
-    IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, completion);
-
-    if (wasOn && TEPrefBool(kCCRealToggleKey, YES)) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            if (TEWiFiIsOn()) TEWiFiForceOff();
-        });
+    // 有些系统上 setWiFiEnabled:NO 只断开用户自动加入，仍保留底层电源；再显式关闭一次
+    sel = NSSelectorFromString(@"setPowered:");
+    if ([mgr respondsToSelector:sel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(mgr, sel, NO);
     }
 }
 
+// 控制中心 Wi-Fi 一键完全关闭，不再走原生的“灰态/保持到明天”流程，避免第一次点只变灰
+static void TEWiFiPerformActionHook(id self, SEL _cmd, id completion) {
+    BOOL wasOn = TEWiFiIsOn();
+    if (wasOn && TEPrefBool(kCCRealToggleKey, YES)) {
+        TEWiFiForceOff();
+
+        // 让 WFWiFiStateMonitor 同步刷新内部状态，保证下一次点击能正常打开 Wi-Fi
+        SEL updateSel = NSSelectorFromString(@"_updateState");
+        if ([self respondsToSelector:updateSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(self, updateSel);
+        }
+
+        // 直接回调关闭后的状态值 1（Off），让控制中心按钮一次到位显示为彻底关闭
+        if (completion) {
+            void (^done)(int64_t) = (void (^)(int64_t))completion;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                done(1);
+            });
+        }
+        return;
+    }
+
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, completion);
+}
+
+static void TEBluetoothForceOff(id mgr) {
+    SEL setEnabledSel = NSSelectorFromString(@"setEnabled:");
+    if ([mgr respondsToSelector:setEnabledSel]) {
+        ((BOOL (*)(id, SEL, BOOL))objc_msgSend)(mgr, setEnabledSel, NO);
+    }
+    SEL setPoweredSel = NSSelectorFromString(@"setPowered:");
+    if ([mgr respondsToSelector:setPoweredSel]) {
+        ((BOOL (*)(id, SEL, BOOL))objc_msgSend)(mgr, setPoweredSel, NO);
+    }
+    SEL updateSel = NSSelectorFromString(@"_updateBluetoothState");
+    if ([mgr respondsToSelector:updateSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(mgr, updateSel);
+    }
+    SEL postSel = NSSelectorFromString(@"postNotification:");
+    if ([mgr respondsToSelector:postSel]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(mgr, postSel, @"BluetoothStateChangedNotification");
+    }
+}
+
+// 控制中心蓝牙一键完全关闭：跳过原生的“断开到明天”（灰色过渡 + 弹窗提示），直接进入关闭态
 static void TEBluetoothActionHook(id self, SEL _cmd, id completion) {
     BOOL wasOn = NO;
     SEL enabledSel = NSSelectorFromString(@"enabled");
@@ -1008,22 +1046,20 @@ static void TEBluetoothActionHook(id self, SEL _cmd, id completion) {
         }
     }
 
+    if (wasOn && TEPrefBool(kCCRealToggleKey, YES)) {
+        TEBluetoothForceOff(self);
+        if (completion) {
+            void (^done)(int) = (void (^)(int))completion;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                done(1);
+            });
+        }
+        return;
+    }
+
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, completion);
-
-    if (wasOn && TEPrefBool(kCCRealToggleKey, YES)) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            SEL setEnabledSel = NSSelectorFromString(@"setEnabled:");
-            if ([self respondsToSelector:setEnabledSel]) {
-                ((BOOL (*)(id, SEL, BOOL))objc_msgSend)(self, setEnabledSel, NO);
-            }
-            SEL setPoweredSel = NSSelectorFromString(@"setPowered:");
-            if ([self respondsToSelector:setPoweredSel]) {
-                ((BOOL (*)(id, SEL, BOOL))objc_msgSend)(self, setPoweredSel, NO);
-            }
-        });
-    }
 }
 
 #pragma mark - 新增功能：禁用今日视图 / 下拉搜索 / 资源库 / Dock 透明 / 图标小点
@@ -1033,6 +1069,53 @@ static BOOL TEPolicyTodayAllowedHook(id self, SEL _cmd, id *explanation) {
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) return ((BOOL (*)(id, SEL, id *))orig)(self, _cmd, explanation);
     return YES;
+}
+
+// 禁用今日视图（负一屏）：iOS 15 主屏最左页“今日视图”不再只受 PolicyAggregator 控制，
+// 还需要隐藏 SBRootFolder 的 leading custom page，并拦截 SBHomeScreenOverlayController 的从左侧滑出进度。
+static BOOL TETodayViewHiddenBoolHook(id self, SEL _cmd) {
+    if (TEPrefBool(kDisableTodayViewKey, YES)) return YES;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((BOOL (*)(id, SEL))orig)(self, _cmd);
+    return NO;
+}
+
+static void TETodayViewForceHiddenSetterHook(id self, SEL _cmd, BOOL hidden) {
+    if (TEPrefBool(kDisableTodayViewKey, YES)) hidden = YES;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, hidden);
+}
+
+static double TETodayViewOverlayProgressHook(id self, SEL _cmd, double translation, double initialProgress, BOOL fromLeading) {
+    if (fromLeading && TEPrefBool(kDisableTodayViewKey, YES)) return 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((double (*)(id, SEL, double, double, BOOL))orig)(self, _cmd, translation, initialProgress, fromLeading);
+    return 0.0;
+}
+
+static double TETodayViewOverlayFinalProgressHook(id self, SEL _cmd, double translation, double velocity, double initialProgress, BOOL fromLeading) {
+    if (fromLeading && TEPrefBool(kDisableTodayViewKey, YES)) return 0.0;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) return ((double (*)(id, SEL, double, double, double, BOOL))orig)(self, _cmd, translation, velocity, initialProgress, fromLeading);
+    return 0.0;
+}
+
+static void TETodayViewOverlayPresentHook(id self, SEL _cmd, BOOL animated, BOOL fromLeading) {
+    if (fromLeading && TEPrefBool(kDisableTodayViewKey, YES)) return;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL, BOOL))orig)(self, _cmd, animated, fromLeading);
+}
+
+static void TETodayViewOverlayPresentCompletionHook(id self, SEL _cmd, BOOL animated, BOOL fromLeading, id completion) {
+    if (fromLeading && TEPrefBool(kDisableTodayViewKey, YES)) {
+        if (completion) {
+            void (^done)(BOOL) = (void (^)(BOOL))completion;
+            dispatch_async(dispatch_get_main_queue(), ^{ done(NO); });
+        }
+        return;
+    }
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL, BOOL, id))orig)(self, _cmd, animated, fromLeading, completion);
 }
 
 static BOOL TEPolicySpotlightAllowedHook(id self, SEL _cmd, id *explanation) {
@@ -1139,6 +1222,17 @@ static void TEInstallSpringBoardFeatureHooks(void) {
     // 6. 禁用今日视图（负一屏）
     TEHookClassSelector("SBMainDisplayPolicyAggregator", "_allowsCapabilityTodayViewWithExplanation:", (IMP)TEPolicyTodayAllowedHook);
     TEHookClassSelector("SBMainDisplayPolicyAggregator", "_allowsCapabilityLockScreenTodayViewWithExplanation:", (IMP)TEPolicyTodayAllowedHook);
+    // iOS 15 主屏路径：隐藏根文件夹的 leading 自定义页（今日视图）
+    TEHookClassSelector("SBRootFolderController", "isTodayViewPageHidden", (IMP)TETodayViewHiddenBoolHook);
+    TEHookClassSelector("SBRootFolderController", "leadingCustomViewPageHidden", (IMP)TETodayViewHiddenBoolHook);
+    TEHookClassSelector("SBRootFolderController", "setLeadingCustomViewPageHidden:", (IMP)TETodayViewForceHiddenSetterHook);
+    TEHookClassSelector("SBRootFolderView", "isLeadingCustomViewPageHidden", (IMP)TETodayViewHiddenBoolHook);
+    TEHookClassSelector("SBRootFolderView", "setLeadingCustomViewPageHidden:", (IMP)TETodayViewForceHiddenSetterHook);
+    // iOS 15 另一种路径：从首屏向右滑出今日视图覆盖层
+    TEHookClassSelector("SBHomeScreenOverlayController", "presentationProgressForTranslation:initialPresentationProgress:fromLeading:", (IMP)TETodayViewOverlayProgressHook);
+    TEHookClassSelector("SBHomeScreenOverlayController", "finalPresentationProgressForTranslation:velocity:initialPresentationProgress:fromLeading:", (IMP)TETodayViewOverlayFinalProgressHook);
+    TEHookClassSelector("SBHomeScreenOverlayController", "presentAnimated:fromLeading:", (IMP)TETodayViewOverlayPresentHook);
+    TEHookClassSelector("SBHomeScreenOverlayController", "presentAnimated:fromLeading:completionHandler:", (IMP)TETodayViewOverlayPresentCompletionHook);
 
     // 7. 禁用桌面下拉搜索
     TEHookClassSelector("SBMainDisplayPolicyAggregator", "_allowsCapabilitySpotlightWithExplanation:", (IMP)TEPolicySpotlightAllowedHook);
