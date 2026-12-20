@@ -12,12 +12,27 @@
 #import <objc/message.h>
 #import <dispatch/dispatch.h>
 #import <string.h>
+#import <stdio.h>
+#import <stdarg.h>
 
 static NSString * const kTEPrefsDomain = @"com.chinapost.toneenhance";
 static NSString * const kShotKey         = @"shotEnhance";
 static NSString * const kDoubleHomeKey   = @"doubleTapLockHome";
 static NSString * const kDoubleLockKey   = @"doubleTapLockScreen";
 static NSString * const kPageDotKey      = @"pageDotTapLock";
+
+static void TELog(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    FILE *f = fopen("/tmp/ToneEnhance.log", "a");
+    if (f) {
+        fputs(msg.UTF8String, f);
+        fputc('\n', f);
+        fclose(f);
+    }
+}
 
 #pragma mark - 偏好读取
 
@@ -62,11 +77,13 @@ static BOOL TEViewChainContainsBlocked(UIView *hit, NSArray<NSString *> *needles
     return NO;
 }
 
-static UIView *TEFindViewInHierarchy(UIView *root, NSString *needle, NSInteger depth) {
+static UIView *TEFindViewInHierarchy(UIView *root, NSArray<NSString *> *needles, NSInteger depth) {
     if (!root || depth > 14) return nil;
-    if (TEViewClassNameContains(root, needle)) return root;
+    for (NSString *needle in needles) {
+        if (TEViewClassNameContains(root, needle)) return root;
+    }
     for (UIView *sub in root.subviews) {
-        UIView *found = TEFindViewInHierarchy(sub, needle, depth + 1);
+        UIView *found = TEFindViewInHierarchy(sub, needles, depth + 1);
         if (found) return found;
     }
     return nil;
@@ -123,9 +140,14 @@ static void TESimulateLockButton(void) {
 static void TELockDevice(void) {
     id mgr = TELockScreenManager();
     SEL lockSel = NSSelectorFromString(@"lockUIFromSource:withOptions:");
-    NSLog(@"[ToneEnhance] TELockDevice mgr=%@ responds=%d", mgr, (mgr && [mgr respondsToSelector:lockSel]));
-    if (mgr && [mgr respondsToSelector:lockSel]) {
+    BOOL responds = (mgr && [mgr respondsToSelector:lockSel]);
+    TELog(@"[ToneEnhance] TELockDevice mgr=%@ responds=%d", mgr, responds);
+    if (responds) {
         ((void (*)(id, SEL, long, id))objc_msgSend)(mgr, lockSel, 1, nil);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            TETurnScreenOff();
+        });
         return;
     }
     TESimulateLockButton();
@@ -141,7 +163,9 @@ static void TETurnScreenOff(void) {
         }
     }
     SEL offSel = NSSelectorFromString(@"turnOffScreen");
-    if (controller && [controller respondsToSelector:offSel]) {
+    BOOL responds = (controller && [controller respondsToSelector:offSel]);
+    TELog(@"[ToneEnhance] TETurnScreenOff controller=%@ responds=%d", controller, responds);
+    if (responds) {
         ((void (*)(id, SEL))objc_msgSend)(controller, offSel);
         return;
     }
@@ -313,20 +337,25 @@ static void TEHookTakeScreenshotOnScreenshotClasses(void) {
 
 #pragma mark - 手势：双击锁屏 / 点击翻页点锁屏
 
+static UIView *TEFindViewInHierarchy(UIView *root, NSArray<NSString *> *needles, NSInteger depth); // forward
+
 static CGRect TEPageDotRegion(UIWindow *window) {
     if (!window) return CGRectZero;
 
-    UIView *indicator = TEFindViewInHierarchy(window, @"PageIndicator", 0);
+    NSArray<NSString *> *pageNames = @[@"PageIndicator", @"PageControl"];
+    UIView *indicator = TEFindViewInHierarchy(window, pageNames, 0);
     if (indicator && indicator.bounds.size.width > 0 && indicator.bounds.size.height > 0) {
         CGRect rect = [indicator convertRect:indicator.bounds toView:window];
+        TELog(@"[ToneEnhance] pageIndicator class=%@ rect=%@", NSStringFromClass([indicator class]), NSStringFromCGRect(rect));
         if (rect.size.width > 0 && rect.size.height > 0) {
             return CGRectInset(rect, -40.0, -16.0);
         }
     }
 
-    UIView *dock = TEFindViewInHierarchy(window, @"Dock", 0);
+    UIView *dock = TEFindViewInHierarchy(window, @[@"Dock"], 0);
     if (dock && dock.bounds.size.width > 0) {
         CGRect rect = [dock convertRect:dock.bounds toView:window];
+        TELog(@"[ToneEnhance] dock class=%@ rect=%@", NSStringFromClass([dock class]), NSStringFromCGRect(rect));
         if (rect.origin.y > window.bounds.size.height * 0.5) {
             CGFloat w = 200.0;
             return CGRectMake(window.bounds.size.width * 0.5 - w * 0.5,
@@ -339,7 +368,18 @@ static CGRect TEPageDotRegion(UIWindow *window) {
                       window.bounds.size.height - 170.0, w, 55.0);
 }
 
+static BOOL TEHitIsPageControlView(UIView *hit) {
+    for (UIView *v = hit; v && [v isKindOfClass:[UIView class]]; v = v.superview) {
+        if (TEViewClassNameContains(v, @"PageIndicator") ||
+            TEViewClassNameContains(v, @"PageControl")) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static BOOL TEHitIsDockOrIconOrControl(UIView *hit, BOOL allowPageIndicator) {
+    if (allowPageIndicator && TEHitIsPageControlView(hit)) return NO;
     for (UIView *v = hit; v && [v isKindOfClass:[UIView class]]; v = v.superview) {
         if (TEViewClassNameContains(v, @"IconView")) return YES;
         if (TEViewClassNameContains(v, @"Dock")) return YES;
@@ -388,7 +428,7 @@ static void TEHandleDoubleTap(UITapGestureRecognizer *recognizer) {
     for (UIView *v = hit; v && depth < 8; v = v.superview, depth++) {
         [chain appendFormat:@"%@ > ", NSStringFromClass([v class])];
     }
-    NSLog(@"[ToneEnhance] doubleTap locked=%d point=%@ hitChain=%@", locked, NSStringFromCGPoint(point), chain);
+    TELog(@"[ToneEnhance] doubleTap locked=%d point=%@ hitChain=%@", locked, NSStringFromCGPoint(point), chain);
     if (locked) {
         if (!TEPrefBool(kDoubleLockKey, YES)) return;
         if (TEHitIsBlockedForDoubleTap(hit, YES)) return;
@@ -410,11 +450,19 @@ static void TEHandleSingleTap(UITapGestureRecognizer *recognizer) {
 
     CGPoint point = [recognizer locationInView:window];
     CGRect region = TEPageDotRegion(window);
-    if (!CGRectContainsPoint(region, point)) return;
-
+    BOOL inRegion = CGRectContainsPoint(region, point);
     UIView *hit = [window hitTest:point withEvent:nil];
-    NSLog(@"[ToneEnhance] singleTap inPageRegion point=%@ region=%@ hit=%@", NSStringFromCGPoint(point), NSStringFromCGRect(region), NSStringFromClass([hit class]));
-    if (TEHitIsDockOrIconOrControl(hit, YES)) return;
+    BOOL blocked = TEHitIsDockOrIconOrControl(hit, YES);
+    TELog(@"[ToneEnhance] singleTap point=%@ region=%@ inRegion=%d hit=%@ blocked=%d hitChain=%@",
+          NSStringFromCGPoint(point), NSStringFromCGRect(region), inRegion,
+          NSStringFromClass([hit class]), blocked, ({
+              NSMutableString *c = [NSMutableString string];
+              int d = 0;
+              for (UIView *v = hit; v && d < 8; v = v.superview, d++) [c appendFormat:@"%@ > ", NSStringFromClass([v class])];
+              c;
+          }));
+    if (!inRegion) return;
+    if (blocked) return;
 
     TELockDevice();
 }
@@ -457,7 +505,7 @@ static void TEAttachGesturesToWindow(UIWindow *window) {
         gGestureDelegate = [[TEGestureDelegate alloc] init];
     }
     objc_setAssociatedObject(window, &kTEAttachedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSLog(@"[ToneEnhance] attach gestures to %@ bounds=%@", NSStringFromClass([window class]), NSStringFromCGRect(window.bounds));
+    TELog(@"[ToneEnhance] attach gestures to %@ bounds=%@", NSStringFromClass([window class]), NSStringFromCGRect(window.bounds));
 
     UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:gGestureDelegate
                                                                                action:@selector(handleDoubleTap:)];
@@ -482,7 +530,7 @@ static void TEAttachGesturesToWindow(UIWindow *window) {
 
 static void TESetupGesturesNow(void) {
     NSArray<UIWindow *> *windows = TEAllWindows();
-    NSLog(@"[ToneEnhance] TEAllWindows count=%lu", (unsigned long)windows.count);
+    TELog(@"[ToneEnhance] TEAllWindows count=%lu", (unsigned long)windows.count);
     for (UIWindow *window in windows) {
         TEAttachGesturesToWindow(window);
     }
@@ -516,11 +564,13 @@ static void TEInstallGestureObservers(void) {
 
 %ctor {
     @autoreleasepool {
+        FILE *f = fopen("/tmp/ToneEnhance.log", "w");
+        if (f) fclose(f);
         BOOL h1 = TEHookSelectorAllClasses(NSSelectorFromString(@"playScreenshotSound"), (IMP)TEPlayScreenshotSoundHook);
         BOOL h2 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashWhiteWithCompletion:"), (IMP)TEFlashWhiteHook);
         BOOL h3 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashColor:withCompletion:"), (IMP)TEFlashColorHook);
         TEHookTakeScreenshotOnScreenshotClasses();
-        NSLog(@"[ToneEnhance] ctor loaded h1=%d h2=%d h3=%d", h1, h2, h3);
+        TELog(@"[ToneEnhance] ctor loaded h1=%d h2=%d h3=%d", h1, h2, h3);
         TEInstallGestureObservers();
     }
 }
