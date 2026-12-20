@@ -902,44 +902,6 @@ static void TEHintDidMoveToWindowHook(id self, SEL _cmd) {
 static NSArray *gTEThirdPartySpecifiers = nil;
 static Class gTEAppsListControllerClass = Nil;
 
-static void TEDiagAppend(NSString *text) {
-    if (!text) return;
-    NSUserDefaults *diag = [[NSUserDefaults alloc] initWithSuiteName:@"com.chinapost.toneenhance.diag"];
-    if (!diag) return;
-    NSString *old = [diag stringForKey:@"log"];
-    NSString *combined = old ? [old stringByAppendingString:text] : text;
-    [diag setObject:combined forKey:@"log"];
-    [diag synchronize];
-    [diag release];
-}
-
-static void TEDumpSpecDiag(id spec, const char *tag) {
-    NSMutableString *out = [NSMutableString string];
-    [out appendFormat:@"=== %s class=%s ===\n", tag, spec ? class_getName([spec class]) : "nil"];
-    if (!spec) { TEDiagAppend(out); return; }
-    @try {
-        NSString *desc = [spec description];
-        [out appendFormat:@"desc=%@\n", desc ?: @"nil"];
-    } @catch (__unused NSException *e) {}
-    unsigned int count = 0;
-    Ivar *ivars = class_copyIvarList([spec class], &count);
-    for (unsigned int i = 0; i < count; i++) {
-        const char *name = ivar_getName(ivars[i]);
-        const char *type = ivar_getTypeEncoding(ivars[i]);
-        [out appendFormat:@"ivar %s : %s", name, type];
-        if (type && type[0] == '@') {
-            id val = nil;
-            @try { val = object_getIvar(spec, ivars[i]); } @catch (__unused NSException *e) {}
-            NSString *vdesc = nil;
-            @try { vdesc = val ? [val description] : @"nil"; } @catch (__unused NSException *e) { vdesc = @"<desc err>"; }
-            [out appendFormat:@" = %@", vdesc ?: @"nil"];
-        }
-        [out appendString:@"\n"];
-    }
-    if (ivars) free(ivars);
-    TEDiagAppend(out);
-}
-
 static UIImage *TEAppSettingsFolderIcon(void) {
     static UIImage *gIcon = nil;
     static BOOL gTried = NO;
@@ -955,9 +917,6 @@ static UIImage *TEAppSettingsFolderIcon(void) {
             }
             gIcon = [raw retain];
         }
-        TEDiagAppend([NSString stringWithFormat:@"embedded folderIcon=%@ size=%@\n",
-                      gIcon ? [gIcon description] : @"nil",
-                      gIcon ? NSStringFromCGSize(gIcon.size) : @"nil"]);
     }
     return gIcon;
 }
@@ -1017,13 +976,6 @@ static id TECreateAppsFolderSpecifierFrom(NSArray *thirdParty) {
     SEL createSel = NSSelectorFromString(@"preferenceSpecifierNamed:target:set:get:detail:cell:edit:");
     if (![(id)specCls respondsToSelector:createSel]) return nil;
 
-    UIImage *folderIcon = TEAppSettingsFolderIcon();
-    {
-        TEDiagAppend([NSString stringWithFormat:@"folderIcon=%@\n", folderIcon ? [folderIcon description] : @"nil"]);
-        TEDumpSpecDiag([thirdParty count] > 0 ? [thirdParty objectAtIndex:0] : nil, "orig_first");
-        if ([thirdParty count] > 2) TEDumpSpecDiag([thirdParty objectAtIndex:2], "orig_app2");
-    }
-
     // 直接新建独立的入口 specifier，不复制第三方 App 的模板，避免带出第一个 App 的 bundle/图标。
     id spec = ((id (*)(id, SEL, id, id, SEL, SEL, Class, long long, Class))objc_msgSend)(
         (id)specCls, createSel, @"应用设置", nil, (SEL)0, (SEL)0, listCls, 1LL, Nil);
@@ -1039,7 +991,6 @@ static id TECreateAppsFolderSpecifierFrom(NSArray *thirdParty) {
             ((void (*)(id, SEL, id, id))objc_msgSend)(spec, setPropSel, folderIcon, @"iconImage");
         }
     }
-    TEDumpSpecDiag(spec, "folder_spec");
     return spec;
 }
 
