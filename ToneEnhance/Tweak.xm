@@ -290,15 +290,17 @@ static TEPlaySystemSoundFunc gOrigPlayAlertSound = NULL;
 static TEPlaySystemSoundCompletionFunc gOrigPlaySystemSoundCompletion = NULL;
 static TEPlaySystemSoundCompletionFunc gOrigPlayAlertSoundCompletion = NULL;
 
+static void TEShotFeedbackOnce(void); // forward
+
+// iOS 15.0.2 实测：系统截图的快门音由 SpringBoard 调 AudioServicesPlaySystemSound(1108) 播放
+static const SystemSoundID kTEScreenshotSoundID = 1108;
+
 static BOOL TEShouldBlockShotSound(SystemSoundID soundID, const char *fnName) {
-    if (!TEInShotWindow()) return NO;
-    TELog(@"[ToneEnhance] audio call %s id=%u during shot window", fnName, (unsigned int)soundID);
-    if (soundID == kSystemSoundID_Vibrate) return NO;
-    if (TEPrefBool(kShotKey, YES)) {
-        TELog(@"[ToneEnhance] blocked sound %s id=%u", fnName, (unsigned int)soundID);
-        return YES;
-    }
-    return NO;
+    if (soundID != kTEScreenshotSoundID) return NO;
+    if (!TEPrefBool(kShotKey, YES)) return NO;
+    TELog(@"[ToneEnhance] blocked screenshot sound %s id=%u -> vibrate+hide", fnName, (unsigned int)soundID);
+    TEShotFeedbackOnce();
+    return YES;
 }
 
 static void TEHookedPlaySystemSound(SystemSoundID soundID) {
@@ -499,6 +501,18 @@ static void TEFlashColorHook(id self, SEL _cmd, id color, id completion) {
     }
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, id, id))orig)(self, _cmd, color, completion);
+}
+
+// SBScreenFlash 内部真正把闪屏窗口提到最前的方法；直接在这里拦截，覆盖所有闪屏入口
+static void TEOrderFlashWindowHook(id self, SEL _cmd, id window, id color) {
+    if (TEPrefBool(kShotKey, YES)) {
+        TEBeginShotWindow(@"orderFlashWindow");
+        TEShotFeedbackOnce();
+        TELog(@"[ToneEnhance] _orderWindowFrontAndThenOut:withColor: blocked");
+        return;
+    }
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id, id))orig)(self, _cmd, window, color);
 }
 
 static id TETakeScreenshotHook(id self, SEL _cmd) {
@@ -872,9 +886,10 @@ static void TERetryScreenshotHooks(int stage) {
     BOOL h1 = TEHookSelectorAllClasses(NSSelectorFromString(@"playScreenshotSound"), (IMP)TEPlayScreenshotSoundHook);
     BOOL h2 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashWhiteWithCompletion:"), (IMP)TEFlashWhiteHook);
     BOOL h3 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashColor:withCompletion:"), (IMP)TEFlashColorHook);
+    BOOL h4 = TEHookSelectorAllClasses(NSSelectorFromString(@"_orderWindowFrontAndThenOut:withColor:"), (IMP)TEOrderFlashWindowHook);
     TEHookTakeScreenshotOnScreenshotClasses();
     TEHookScreenshotEntryPoints();
-    TELog(@"[ToneEnhance] hook retry stage=%d newly h1=%d h2=%d h3=%d", stage, h1, h2, h3);
+    TELog(@"[ToneEnhance] hook retry stage=%d newly h1=%d h2=%d h3=%d h4=%d", stage, h1, h2, h3, h4);
     if (stage == 4) TEDumpShotRelatedClasses();
 }
 
@@ -884,6 +899,17 @@ static void TEStartDebugShotTrigger(void) {
     dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 0),
                               400 * NSEC_PER_MSEC, 100 * NSEC_PER_MSEC);
     dispatch_source_set_event_handler(timer, ^{
+        if (access("/tmp/tone_shot_test2", F_OK) == 0) {
+            unlink("/tmp/tone_shot_test2");
+            id app = [UIApplication sharedApplication];
+            SEL sel2 = NSSelectorFromString(@"_handleScreenShotShortcut:");
+            TELog(@"[ToneEnhance] DEBUG trigger _handleScreenShotShortcut: responds=%d", [app respondsToSelector:sel2]);
+            if ([app respondsToSelector:sel2]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(app, sel2, nil);
+                TELog(@"[ToneEnhance] DEBUG _handleScreenShotShortcut returned");
+            }
+            return;
+        }
         if (access("/tmp/tone_shot_test", F_OK) != 0) return;
         unlink("/tmp/tone_shot_test");
         id app = [UIApplication sharedApplication];
@@ -906,9 +932,10 @@ static void TEStartDebugShotTrigger(void) {
         BOOL h1 = TEHookSelectorAllClasses(NSSelectorFromString(@"playScreenshotSound"), (IMP)TEPlayScreenshotSoundHook);
         BOOL h2 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashWhiteWithCompletion:"), (IMP)TEFlashWhiteHook);
         BOOL h3 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashColor:withCompletion:"), (IMP)TEFlashColorHook);
+        BOOL h4 = TEHookSelectorAllClasses(NSSelectorFromString(@"_orderWindowFrontAndThenOut:withColor:"), (IMP)TEOrderFlashWindowHook);
         TEHookTakeScreenshotOnScreenshotClasses();
         TEHookScreenshotEntryPoints();
-        TELog(@"[ToneEnhance] ctor loaded h1=%d h2=%d h3=%d", h1, h2, h3);
+        TELog(@"[ToneEnhance] ctor loaded h1=%d h2=%d h3=%d h4=%d", h1, h2, h3, h4);
         TEInstallGestureObservers();
 
         NSArray<NSNumber *> *hookDelays = @[@0.8, @1.8, @3.5, @7.0];
