@@ -23,6 +23,10 @@
 #import <math.h>
 #import <notify.h>
 #import <dlfcn.h>
+#import <ifaddrs.h>
+#import <net/if.h>
+#import <net/if_var.h>
+#import <IOKit/IOKitLib.h>
 #import "ToneEnhanceIcons.h"
 
 extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
@@ -72,6 +76,74 @@ static int TEPrefInt(NSString *key, int defaultValue) {
     }
     CFRelease(value);
     return result;
+}
+
+static double TEPrefDouble(NSString *key, double defaultValue) {
+    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                        (__bridge CFStringRef)kTEPrefsDomain);
+    if (!value) return defaultValue;
+
+    double result = defaultValue;
+    CFTypeID type = CFGetTypeID(value);
+    if (type == CFNumberGetTypeID()) {
+        double d = defaultValue;
+        if (CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &d)) result = d;
+    } else if (type == CFBooleanGetTypeID()) {
+        result = CFBooleanGetValue((CFBooleanRef)value) ? 1.0 : 0.0;
+    } else if (type == CFStringGetTypeID()) {
+        result = [(__bridge NSString *)value doubleValue];
+    }
+    CFRelease(value);
+    return result;
+}
+
+static BOOL TEPrefDoubleValue(NSString *key, double *outValue) {
+    if (!outValue) return NO;
+    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                        (__bridge CFStringRef)kTEPrefsDomain);
+    if (!value) return NO;
+
+    BOOL ok = NO;
+    double d = 0.0;
+    CFTypeID type = CFGetTypeID(value);
+    if (type == CFNumberGetTypeID()) {
+        if (CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &d)) {
+            *outValue = d;
+            ok = YES;
+        }
+    } else if (type == CFBooleanGetTypeID()) {
+        *outValue = CFBooleanGetValue((CFBooleanRef)value) ? 1.0 : 0.0;
+        ok = YES;
+    } else if (type == CFStringGetTypeID()) {
+        *outValue = [(__bridge NSString *)value doubleValue];
+        ok = YES;
+    }
+    CFRelease(value);
+    return ok;
+}
+
+static NSString *TEPrefString(NSString *key, NSString *defaultValue) {
+    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                        (__bridge CFStringRef)kTEPrefsDomain);
+    if (!value) return defaultValue;
+
+    NSString *result = defaultValue;
+    CFTypeID type = CFGetTypeID(value);
+    if (type == CFStringGetTypeID()) {
+        result = [NSString stringWithString:(__bridge NSString *)value];
+    } else if (type == CFNumberGetTypeID()) {
+        result = [(__bridge NSNumber *)value stringValue];
+    }
+    CFRelease(value);
+    return result;
+}
+
+static void TESetPrefDouble(NSString *key, double value) {
+    CFNumberRef num = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &value);
+    if (!num) return;
+    CFPreferencesSetAppValue((__bridge CFStringRef)key, num, (__bridge CFStringRef)kTEPrefsDomain);
+    CFRelease(num);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
 }
 
 #pragma mark - 通用工具
@@ -1058,6 +1130,7 @@ static void TEPrefsSetPreferenceValueHook(id self, SEL _cmd, id value, id specif
     if ([key isEqualToString:kHidePhoneFavoritesKey] || [key isEqualToString:kHidePhoneVoicemailKey]) {
         TEPublishBoolState(key, boolValue);
     }
+    notify_post("com.chinapost.toneenhance.prefsChanged");
 }
 
 static void TEPrefsAddRespringButtonIfNeeded(id controller) {
@@ -2272,6 +2345,585 @@ static void TEInstallSpringBoardFeatureHooks(void) {
     TEHookClassSelector("CCUISensorStatusView", "setHidden:", (IMP)TECCSensorStatusSetHiddenHook);
     TEHookClassSelector("CCUISensorStatusView", "didMoveToWindow", (IMP)TECCSensorStatusDidMoveHook);
 }
+#pragma mark - 新增功能：状态栏网速 / 电池温度电流 / 充电瓦数
+
+static NSString * const kNetSpeedEnabledKey = @"netSpeedEnabled";
+static NSString * const kNetSpeedLayoutKey = @"netSpeedLayout";
+static NSString * const kNetSpeedBoldKey = @"netSpeedBold";
+static NSString * const kNetSpeedFontSizeKey = @"netSpeedFontSize";
+static NSString * const kNetUpPrefixKey = @"netUpPrefix";
+static NSString * const kNetDownPrefixKey = @"netDownPrefix";
+static NSString * const kBatteryInfoEnabledKey = @"batteryInfoEnabled";
+static NSString * const kBatteryInfoLayoutKey = @"batteryInfoLayout";
+static NSString * const kBatteryInfoBoldKey = @"batteryInfoBold";
+static NSString * const kBatteryInfoFontSizeKey = @"batteryInfoFontSize";
+static NSString * const kBatteryTempPrefixKey = @"batteryTempPrefix";
+static NSString * const kBatteryCurrentPrefixKey = @"batteryCurrentPrefix";
+static NSString * const kChargePowerEnabledKey = @"chargePowerEnabled";
+static NSString * const kChargePowerPrefixKey = @"chargePowerPrefix";
+static NSString * const kChargePowerBoldKey = @"chargePowerBold";
+static NSString * const kChargePowerFontSizeKey = @"chargePowerFontSize";
+
+typedef NS_ENUM(NSInteger, TEStatusOverlayKind) {
+    TEStatusOverlayKindNetwork = 0,
+    TEStatusOverlayKindBattery = 1,
+    TEStatusOverlayKindCharge = 2,
+};
+
+typedef struct {
+    BOOL hasTemp;
+    double tempC;
+    BOOL hasCurrent;
+    double currentMA;
+    BOOL hasVoltage;
+    double voltageMV;
+    BOOL charging;
+    BOOL externalConnected;
+} TEBatteryMetrics;
+
+typedef struct {
+    char name[IFNAMSIZ];
+    uint32_t ibytes;
+    uint32_t obytes;
+} TENetIfState;
+
+static UIWindow *gTENetOverlayWindow = nil;
+static UILabel *gTENetOverlayLabel = nil;
+static UIWindow *gTEBatteryOverlayWindow = nil;
+static UILabel *gTEBatteryOverlayLabel = nil;
+static UIWindow *gTEChargeOverlayWindow = nil;
+static UILabel *gTEChargeOverlayLabel = nil;
+static id gTEOverlayPanTarget = nil;
+static NSInteger gTEOverlayDraggingKind = -1;
+static dispatch_source_t gTEOverlayTimer = NULL;
+static BOOL gTEOverlayServicesStarted = NO;
+
+static TENetIfState gTENetIfStates[16];
+static int gTENetIfStateCount = 0;
+static CFAbsoluteTime gTENetLastSampleTime = 0.0;
+static double gTENetUpBytesPerSec = 0.0;
+static double gTENetDownBytesPerSec = 0.0;
+
+static UIWindowScene *TEActiveOverlayWindowScene(void) {
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!app) return nil;
+
+    UIWindowScene *fallback = nil;
+    for (UIScene *scene in app.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        if (!fallback) fallback = (UIWindowScene *)scene;
+        if (scene.activationState == UISceneActivationStateForegroundActive) {
+            return (UIWindowScene *)scene;
+        }
+    }
+    if (!fallback) {
+        for (UIWindow *window in TEAllWindows()) {
+            if (window.windowScene) return window.windowScene;
+        }
+    }
+    return fallback;
+}
+
+static CGSize TEOverlayScreenSize(void) {
+    UIWindowScene *scene = TEActiveOverlayWindowScene();
+    if (scene) {
+        CGRect bounds = scene.coordinateSpace.bounds;
+        if (bounds.size.width > 0.0 && bounds.size.height > 0.0) return bounds.size;
+    }
+    return [UIScreen mainScreen].bounds.size;
+}
+
+static CGRect TEClampedOverlayFrame(CGPoint origin, CGSize size) {
+    CGSize screen = TEOverlayScreenSize();
+    CGFloat maxX = MAX(0.0, screen.width - size.width);
+    CGFloat maxY = MAX(0.0, screen.height - size.height);
+    CGFloat x = MIN(MAX(0.0, origin.x), maxX);
+    CGFloat y = MIN(MAX(0.0, origin.y), maxY);
+    return CGRectMake(x, y, size.width, size.height);
+}
+
+static NSString *TEOverlayXKey(TEStatusOverlayKind kind) {
+    switch (kind) {
+        case TEStatusOverlayKindNetwork: return @"netSpeedX";
+        case TEStatusOverlayKindBattery: return @"batteryInfoX";
+        case TEStatusOverlayKindCharge: return @"chargePowerX";
+    }
+    return @"netSpeedX";
+}
+
+static NSString *TEOverlayYKey(TEStatusOverlayKind kind) {
+    switch (kind) {
+        case TEStatusOverlayKindNetwork: return @"netSpeedY";
+        case TEStatusOverlayKindBattery: return @"batteryInfoY";
+        case TEStatusOverlayKindCharge: return @"chargePowerY";
+    }
+    return @"netSpeedY";
+}
+
+static CGPoint TEOverlayInitialOrigin(TEStatusOverlayKind kind) {
+    double x = 0.0;
+    double y = 0.0;
+    if (TEPrefDoubleValue(TEOverlayXKey(kind), &x) && TEPrefDoubleValue(TEOverlayYKey(kind), &y)) {
+        return CGPointMake(x, y);
+    }
+    switch (kind) {
+        case TEStatusOverlayKindNetwork: return CGPointMake(6.0, 2.0);
+        case TEStatusOverlayKindBattery: return CGPointMake(6.0, 34.0);
+        case TEStatusOverlayKindCharge: return CGPointMake(356.0, 2.0);
+    }
+    return CGPointMake(6.0, 2.0);
+}
+
+static void TEOverlaySaveOrigin(TEStatusOverlayKind kind, CGPoint origin) {
+    TESetPrefDouble(TEOverlayXKey(kind), origin.x);
+    TESetPrefDouble(TEOverlayYKey(kind), origin.y);
+}
+
+@interface TEOverlayPanTarget : NSObject
+- (void)handlePan:(UIPanGestureRecognizer *)gesture;
+@end
+
+@implementation TEOverlayPanTarget
+
+- (void)handlePan:(UIPanGestureRecognizer *)gesture {
+    UIView *view = gesture.view;
+    if (!view) return;
+    NSInteger kind = view.tag - 100;
+    if (kind < 0 || kind > 2) return;
+    UIWindow *window = view.window;
+    if (!window) return;
+
+    UIGestureRecognizerState state = gesture.state;
+    if (state == UIGestureRecognizerStateBegan) {
+        gTEOverlayDraggingKind = kind;
+    }
+
+    CGPoint translation = [gesture translationInView:nil];
+    [gesture setTranslation:CGPointZero inView:nil];
+    CGPoint origin = CGPointMake(window.frame.origin.x + translation.x,
+                                 window.frame.origin.y + translation.y);
+    window.frame = TEClampedOverlayFrame(origin, window.frame.size);
+
+    if (state == UIGestureRecognizerStateEnded ||
+        state == UIGestureRecognizerStateCancelled ||
+        state == UIGestureRecognizerStateFailed) {
+        if (gTEOverlayDraggingKind == kind) gTEOverlayDraggingKind = -1;
+        TEOverlaySaveOrigin((TEStatusOverlayKind)kind, window.frame.origin);
+    }
+}
+
+@end
+
+static UIWindow *TEExistingOverlayWindow(TEStatusOverlayKind kind) {
+    switch (kind) {
+        case TEStatusOverlayKindNetwork: return gTENetOverlayWindow;
+        case TEStatusOverlayKindBattery: return gTEBatteryOverlayWindow;
+        case TEStatusOverlayKindCharge: return gTEChargeOverlayWindow;
+    }
+    return nil;
+}
+
+static UILabel *TEExistingOverlayLabel(TEStatusOverlayKind kind) {
+    switch (kind) {
+        case TEStatusOverlayKindNetwork: return gTENetOverlayLabel;
+        case TEStatusOverlayKindBattery: return gTEBatteryOverlayLabel;
+        case TEStatusOverlayKindCharge: return gTEChargeOverlayLabel;
+    }
+    return nil;
+}
+
+static void TECreateOverlayIfNeeded(TEStatusOverlayKind kind, UIWindowScene *scene) {
+    UIWindow *existing = TEExistingOverlayWindow(kind);
+    if (existing) {
+        if (!existing.windowScene && scene) existing.windowScene = scene;
+        return;
+    }
+    if (!scene) return;
+
+    UIViewController *vc = [[UIViewController alloc] init];
+    vc.view.backgroundColor = [UIColor clearColor];
+    vc.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+    CGPoint origin = TEClampedOverlayFrame(TEOverlayInitialOrigin(kind), CGSizeMake(10.0, 10.0)).origin;
+    UIWindow *window = [[UIWindow alloc] initWithFrame:CGRectMake(origin.x, origin.y, 10.0, 10.0)];
+    window.windowScene = scene;
+    window.windowLevel = UIWindowLevelStatusBar + 10.0;
+    window.backgroundColor = [UIColor clearColor];
+    window.opaque = NO;
+    window.rootViewController = vc;
+
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
+    label.backgroundColor = [UIColor clearColor];
+    label.textColor = [UIColor whiteColor];
+    label.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.8];
+    label.shadowOffset = CGSizeMake(0.0, 0.5);
+    label.textAlignment = NSTextAlignmentLeft;
+    label.lineBreakMode = NSLineBreakByClipping;
+    label.numberOfLines = 0;
+    label.userInteractionEnabled = NO;
+    [vc.view addSubview:label];
+    [label release];
+
+    if (!gTEOverlayPanTarget) {
+        gTEOverlayPanTarget = [[TEOverlayPanTarget alloc] init];
+    }
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:gTEOverlayPanTarget
+                                                                          action:@selector(handlePan:)];
+    pan.maximumNumberOfTouches = 1;
+    vc.view.tag = 100 + (NSInteger)kind;
+    [vc.view addGestureRecognizer:pan];
+    [pan release];
+    [vc release];
+
+    window.hidden = YES;
+
+    switch (kind) {
+        case TEStatusOverlayKindNetwork:
+            gTENetOverlayWindow = window;
+            gTENetOverlayLabel = label;
+            break;
+        case TEStatusOverlayKindBattery:
+            gTEBatteryOverlayWindow = window;
+            gTEBatteryOverlayLabel = label;
+            break;
+        case TEStatusOverlayKindCharge:
+            gTEChargeOverlayWindow = window;
+            gTEChargeOverlayLabel = label;
+            break;
+    }
+}
+
+static void TERenderOverlay(TEStatusOverlayKind kind, UIWindow *window, UILabel *label, NSString *text,
+                            CGFloat fontSize, BOOL bold, BOOL visible, BOOL multiline, CGPoint fallbackOrigin) {
+    if (!window || !label) return;
+    window.hidden = !visible;
+    if (!visible) return;
+
+    UIFontWeight weight = bold ? UIFontWeightBold : UIFontWeightRegular;
+    label.font = [UIFont monospacedDigitSystemFontOfSize:fontSize weight:weight];
+    label.text = text ?: @"";
+    label.numberOfLines = multiline ? 0 : 1;
+
+    CGSize natural = [label sizeThatFits:CGSizeMake(1000.0, 1000.0)];
+    CGFloat labelW = ceil(natural.width);
+    CGFloat labelH = ceil(natural.height);
+    CGFloat windowW = MAX(12.0, labelW + 12.0);
+    CGFloat windowH = MAX(10.0, labelH + 4.0);
+
+    CGPoint origin = window.frame.origin;
+    window.frame = TEClampedOverlayFrame(origin, CGSizeMake(windowW, windowH));
+    label.frame = CGRectMake(6.0, 2.0, labelW, labelH);
+    (void)fallbackOrigin;
+}
+
+static void TEUpdateNetworkSpeedSample(void) {
+    uint64_t totalUpDelta = 0;
+    uint64_t totalDownDelta = 0;
+
+    struct ifaddrs *ifaddr = NULL;
+    if (getifaddrs(&ifaddr) != 0) return;
+
+    TENetIfState newStates[16];
+    int newCount = 0;
+    for (struct ifaddrs *ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_LINK) continue;
+        if (!ifa->ifa_name || !(ifa->ifa_flags & IFF_UP)) continue;
+        const char *name = ifa->ifa_name;
+        if (strncmp(name, "en", 2) != 0 && strncmp(name, "pdp_ip", 6) != 0) continue;
+        struct if_data *data = (struct if_data *)ifa->ifa_data;
+        if (!data) continue;
+
+        BOOL duplicate = NO;
+        for (int j = 0; j < newCount; j++) {
+            if (strncmp(newStates[j].name, name, IFNAMSIZ) == 0) {
+                duplicate = YES;
+                break;
+            }
+        }
+        if (duplicate || newCount >= 16) continue;
+
+        uint32_t ib = data->ifi_ibytes;
+        uint32_t ob = data->ifi_obytes;
+        for (int i = 0; i < gTENetIfStateCount; i++) {
+            if (strncmp(gTENetIfStates[i].name, name, IFNAMSIZ) == 0) {
+                totalUpDelta += (uint32_t)(ob - gTENetIfStates[i].obytes);
+                totalDownDelta += (uint32_t)(ib - gTENetIfStates[i].ibytes);
+                break;
+            }
+        }
+        snprintf(newStates[newCount].name, IFNAMSIZ, "%s", name);
+        newStates[newCount].ibytes = ib;
+        newStates[newCount].obytes = ob;
+        newCount++;
+    }
+    freeifaddrs(ifaddr);
+
+    gTENetIfStateCount = newCount;
+    for (int i = 0; i < newCount; i++) gTENetIfStates[i] = newStates[i];
+
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    double elapsed = now - gTENetLastSampleTime;
+    if (gTENetLastSampleTime <= 0.0) {
+        gTENetUpBytesPerSec = 0.0;
+        gTENetDownBytesPerSec = 0.0;
+    } else if (elapsed > 0.05) {
+        gTENetUpBytesPerSec = (double)totalUpDelta / elapsed;
+        gTENetDownBytesPerSec = (double)totalDownDelta / elapsed;
+    }
+    gTENetLastSampleTime = now;
+}
+
+static NSString *TEFormatByteRate(double bytesPerSec) {
+    if (bytesPerSec < 0.0 || !isfinite(bytesPerSec)) bytesPerSec = 0.0;
+    if (bytesPerSec < 1024.0) {
+        return [NSString stringWithFormat:@"%.0fB/s", bytesPerSec];
+    }
+    double kb = bytesPerSec / 1024.0;
+    if (kb < 1024.0) {
+        return [NSString stringWithFormat:@"%.1fKB/s", kb];
+    }
+    double mb = kb / 1024.0;
+    if (mb < 1024.0) {
+        return [NSString stringWithFormat:@"%.2fMB/s", mb];
+    }
+    return [NSString stringWithFormat:@"%.2fGB/s", mb / 1024.0];
+}
+
+static NSString *TENetworkOverlayText(void) {
+    NSString *upPrefix = TEPrefString(kNetUpPrefixKey, @"↑ ");
+    NSString *downPrefix = TEPrefString(kNetDownPrefixKey, @"↓ ");
+    NSString *upLine = [NSString stringWithFormat:@"%@%@", upPrefix ?: @"", TEFormatByteRate(gTENetUpBytesPerSec)];
+    NSString *downLine = [NSString stringWithFormat:@"%@%@", downPrefix ?: @"", TEFormatByteRate(gTENetDownBytesPerSec)];
+    int layout = TEPrefInt(kNetSpeedLayoutKey, 0);
+    if (layout == 1) {
+        return [NSString stringWithFormat:@"%@  %@", upLine, downLine];
+    }
+    return [NSString stringWithFormat:@"%@\n%@", upLine, downLine];
+}
+
+static NSDictionary *TEBatteryCopyProperties(void) {
+    static io_service_t service = 0;
+    if (!service) {
+        service = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("AppleSmartBattery"));
+        if (!service) return nil;
+    }
+    CFMutableDictionaryRef props = NULL;
+    kern_return_t kr = IORegistryEntryCreateCFProperties(service, &props, kCFAllocatorDefault, 0);
+    if (kr != KERN_SUCCESS || !props) {
+        if (kr != KERN_SUCCESS) {
+            IOObjectRelease(service);
+            service = 0;
+        }
+        return nil;
+    }
+    NSDictionary *dict = (__bridge NSDictionary *)props;
+    NSDictionary *result = [[dict copy] autorelease];
+    CFRelease(props);
+    return result;
+}
+
+static TEBatteryMetrics TEGetBatteryMetrics(void) {
+    TEBatteryMetrics m;
+    memset(&m, 0, sizeof(m));
+
+    NSDictionary *dict = TEBatteryCopyProperties();
+    if (!dict) return m;
+
+    NSDictionary *batteryData = [dict[@"BatteryData"] isKindOfClass:[NSDictionary class]]
+                                    ? (NSDictionary *)dict[@"BatteryData"]
+                                    : nil;
+
+    id tempObj = dict[@"Temperature"];
+    if (![tempObj isKindOfClass:[NSNumber class]]) tempObj = batteryData[@"Temperature"];
+    if (![tempObj isKindOfClass:[NSNumber class]]) tempObj = dict[@"VirtualTemperature"];
+    if (![tempObj isKindOfClass:[NSNumber class]]) tempObj = batteryData[@"VirtualTemperature"];
+    if ([tempObj isKindOfClass:[NSNumber class]]) {
+        double raw = [tempObj doubleValue];
+        if (raw > 10000.0) raw = raw / 100.0 - 273.15;
+        else if (raw > 200.0) raw = raw / 100.0;
+        if (raw > -20.0 && raw < 120.0) {
+            m.hasTemp = YES;
+            m.tempC = raw;
+        }
+    }
+
+    id voltageObj = dict[@"Voltage"];
+    if (![voltageObj isKindOfClass:[NSNumber class]]) voltageObj = batteryData[@"Voltage"];
+    if ([voltageObj isKindOfClass:[NSNumber class]]) {
+        m.hasVoltage = YES;
+        m.voltageMV = [voltageObj doubleValue];
+    }
+
+    id instantObj = dict[@"InstantAmperage"];
+    if (![instantObj isKindOfClass:[NSNumber class]]) instantObj = batteryData[@"InstantAmperage"];
+    id ampObj = dict[@"Amperage"];
+    if (![ampObj isKindOfClass:[NSNumber class]]) ampObj = batteryData[@"Amperage"];
+    BOOL gotCurrent = NO;
+    double currentMA = 0.0;
+    if ([instantObj isKindOfClass:[NSNumber class]] && [instantObj doubleValue] != 0.0) {
+        currentMA = [instantObj doubleValue];
+        gotCurrent = YES;
+    } else if ([ampObj isKindOfClass:[NSNumber class]]) {
+        currentMA = [ampObj doubleValue];
+        gotCurrent = YES;
+    } else if ([instantObj isKindOfClass:[NSNumber class]]) {
+        currentMA = [instantObj doubleValue];
+        gotCurrent = YES;
+    }
+    if (gotCurrent) {
+        m.hasCurrent = YES;
+        m.currentMA = currentMA;
+    }
+
+    id externalObj = dict[@"ExternalConnected"];
+    if ([externalObj respondsToSelector:@selector(boolValue)]) {
+        m.externalConnected = [externalObj boolValue];
+    }
+    id chargingObj = dict[@"IsCharging"];
+    if ([chargingObj respondsToSelector:@selector(boolValue)]) {
+        m.charging = [chargingObj boolValue];
+    } else {
+        m.charging = m.externalConnected && gotCurrent && currentMA > 20.0;
+    }
+    return m;
+}
+
+static NSString *TEFormatCurrent(double mA) {
+    double absMA = fabs(mA);
+    if (absMA > 1000.0) {
+        return [NSString stringWithFormat:@"%.2fA", mA / 1000.0];
+    }
+    return [NSString stringWithFormat:@"%.0fmA", mA];
+}
+
+static NSString *TEBatteryOverlayText(TEBatteryMetrics m) {
+    NSString *tempPrefix = TEPrefString(kBatteryTempPrefixKey, @"温度 ");
+    NSString *currPrefix = TEPrefString(kBatteryCurrentPrefixKey, @"电流 ");
+    NSString *tempText = m.hasTemp ? [NSString stringWithFormat:@"%.1f°C", m.tempC] : @"--°C";
+    NSString *currText = m.hasCurrent ? TEFormatCurrent(m.currentMA) : @"--mA";
+    NSString *line1 = [NSString stringWithFormat:@"%@%@", tempPrefix ?: @"", tempText];
+    NSString *line2 = [NSString stringWithFormat:@"%@%@", currPrefix ?: @"", currText];
+    int layout = TEPrefInt(kBatteryInfoLayoutKey, 0);
+    if (layout == 1) {
+        return [NSString stringWithFormat:@"%@  %@", line1, line2];
+    }
+    return [NSString stringWithFormat:@"%@\n%@", line1, line2];
+}
+
+static NSString *TEChargeOverlayText(TEBatteryMetrics m) {
+    NSString *prefix = TEPrefString(kChargePowerPrefixKey, @"充电 ");
+    double watts = 0.0;
+    BOOL hasPower = NO;
+    if (m.hasVoltage && m.hasCurrent) {
+        double chargeCurrent = MAX(0.0, m.currentMA);
+        watts = m.voltageMV * chargeCurrent / 1000000.0;
+        hasPower = YES;
+    }
+    NSString *powerText = hasPower ? [NSString stringWithFormat:@"%.1fW", watts] : @"--W";
+    return [NSString stringWithFormat:@"%@%@", prefix ?: @"", powerText];
+}
+
+static void TEUpdateNetworkOverlay(UIWindowScene *scene) {
+    BOOL enabled = TEPrefBool(kNetSpeedEnabledKey, YES);
+    if (enabled) TECreateOverlayIfNeeded(TEStatusOverlayKindNetwork, scene);
+    UIWindow *window = TEExistingOverlayWindow(TEStatusOverlayKindNetwork);
+    UILabel *label = TEExistingOverlayLabel(TEStatusOverlayKindNetwork);
+    if (!window || !label) return;
+    if (!enabled) {
+        window.hidden = YES;
+        return;
+    }
+    CGFloat fontSize = (CGFloat)TEPrefDouble(kNetSpeedFontSizeKey, 12.0);
+    fontSize = MIN(MAX(fontSize, 8.0), 20.0);
+    BOOL bold = TEPrefBool(kNetSpeedBoldKey, NO);
+    BOOL multiline = (TEPrefInt(kNetSpeedLayoutKey, 0) == 0);
+    TERenderOverlay(TEStatusOverlayKindNetwork, window, label, TENetworkOverlayText(),
+                    fontSize, bold, YES, multiline, TEOverlayInitialOrigin(TEStatusOverlayKindNetwork));
+}
+
+static void TEUpdateBatteryOverlay(UIWindowScene *scene, TEBatteryMetrics metrics) {
+    BOOL enabled = TEPrefBool(kBatteryInfoEnabledKey, YES);
+    if (enabled) TECreateOverlayIfNeeded(TEStatusOverlayKindBattery, scene);
+    UIWindow *window = TEExistingOverlayWindow(TEStatusOverlayKindBattery);
+    UILabel *label = TEExistingOverlayLabel(TEStatusOverlayKindBattery);
+    if (!window || !label) return;
+    if (!enabled) {
+        window.hidden = YES;
+        return;
+    }
+    CGFloat fontSize = (CGFloat)TEPrefDouble(kBatteryInfoFontSizeKey, 12.0);
+    fontSize = MIN(MAX(fontSize, 8.0), 20.0);
+    BOOL bold = TEPrefBool(kBatteryInfoBoldKey, NO);
+    BOOL multiline = (TEPrefInt(kBatteryInfoLayoutKey, 0) == 0);
+    TERenderOverlay(TEStatusOverlayKindBattery, window, label, TEBatteryOverlayText(metrics),
+                    fontSize, bold, YES, multiline, TEOverlayInitialOrigin(TEStatusOverlayKindBattery));
+}
+
+static void TEUpdateChargeOverlay(UIWindowScene *scene, TEBatteryMetrics metrics) {
+    BOOL enabled = TEPrefBool(kChargePowerEnabledKey, YES);
+    BOOL visible = enabled && (metrics.charging || metrics.externalConnected);
+    if (visible) TECreateOverlayIfNeeded(TEStatusOverlayKindCharge, scene);
+    UIWindow *window = TEExistingOverlayWindow(TEStatusOverlayKindCharge);
+    UILabel *label = TEExistingOverlayLabel(TEStatusOverlayKindCharge);
+    if (!window || !label) return;
+    if (!visible) {
+        window.hidden = YES;
+        return;
+    }
+    CGFloat fontSize = (CGFloat)TEPrefDouble(kChargePowerFontSizeKey, 12.0);
+    fontSize = MIN(MAX(fontSize, 8.0), 20.0);
+    BOOL bold = TEPrefBool(kChargePowerBoldKey, NO);
+    TERenderOverlay(TEStatusOverlayKindCharge, window, label, TEChargeOverlayText(metrics),
+                    fontSize, bold, YES, NO, TEOverlayInitialOrigin(TEStatusOverlayKindCharge));
+}
+
+static void TEOverlayTick(void) {
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
+    TEUpdateNetworkSpeedSample();
+
+    UIWindowScene *scene = TEActiveOverlayWindowScene();
+    if (!scene) return;
+
+    BOOL needBattery = TEPrefBool(kBatteryInfoEnabledKey, YES) ||
+                       TEPrefBool(kChargePowerEnabledKey, YES);
+    TEBatteryMetrics metrics;
+    memset(&metrics, 0, sizeof(metrics));
+    if (needBattery) metrics = TEGetBatteryMetrics();
+
+    TEUpdateNetworkOverlay(scene);
+    TEUpdateBatteryOverlay(scene, metrics);
+    TEUpdateChargeOverlay(scene, metrics);
+}
+
+static void TEStartStatusOverlayServices(void) {
+    if (gTEOverlayServicesStarted) return;
+    gTEOverlayServicesStarted = YES;
+
+    static int sPrefsChangedToken = 0;
+    notify_register_dispatch("com.chinapost.toneenhance.prefsChanged", &sPrefsChangedToken,
+                             dispatch_get_main_queue(), ^(int token) {
+        (void)token;
+        CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
+        TEOverlayTick();
+    });
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (gTEOverlayTimer) return;
+        gTEOverlayTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        if (!gTEOverlayTimer) return;
+        dispatch_source_set_timer(gTEOverlayTimer,
+                                  dispatch_time(DISPATCH_TIME_NOW, 0),
+                                  (uint64_t)(1.0 * NSEC_PER_SEC),
+                                  (uint64_t)(0.1 * NSEC_PER_SEC));
+        dispatch_source_set_event_handler(gTEOverlayTimer, ^{
+            TEOverlayTick();
+        });
+        dispatch_resume(gTEOverlayTimer);
+        TEOverlayTick();
+    });
+}
+
 #pragma mark - 入口
 
 static void TERegisterRespringListener(void) {
@@ -2297,6 +2949,7 @@ static void TERegisterRespringListener(void) {
             TEInstallPageControlHook();
             TEInstallGestureObservers();
             TEInstallSpringBoardFeatureHooks();
+            TEStartStatusOverlayServices();
 
             // 部分框架类加载略晚，补扫（已 hook 的会跳过）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
