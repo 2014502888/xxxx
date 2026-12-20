@@ -78,7 +78,7 @@ static void TEProbeScanLabels(void) {
             TEProbeScanView(w, 0, out);
         }
         if (out.length > 0) {
-            NSString *path = @"/tmp/tone_p3_labels.txt";
+            NSString *path = @"/var/mobile/Library/Preferences/tone_p3_labels.txt";
             NSString *old = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
             // 去重，避免重复写相同行
             NSMutableArray *lines = [NSMutableArray arrayWithArray:[old componentsSeparatedByString:@"\n"]];
@@ -97,7 +97,7 @@ static void TEProbeDumpSpringBoard(void) {
     NSArray<NSString *> *kw = @[@"Connectivity", @"CCUI", @"BluetoothManager", @"WiFiManager", @"WifiManager",
                                 @"SBWiFi", @"SBBluetooth", @"SBDockView", @"Beta", @"Badge", @"RecentlyUpdated",
                                 @"LabelAccessory", @"DotLabel", @"IconView"];
-    TEProbeDumpClasses(@"/tmp/tone_p3_sb.txt", kw, 140);
+    TEProbeDumpClasses(@"/var/mobile/Library/Preferences/tone_p3_sb.txt", kw, 140);
 }
 
 %ctor {
