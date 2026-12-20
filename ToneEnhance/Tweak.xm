@@ -16,6 +16,7 @@
 #import <notify.h>
 
 extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
+extern "C" const char *_Block_signature(void *block);
 
 static void TEPLog(const char *msg) {
     NSString *p = [NSTemporaryDirectory() stringByAppendingPathComponent:@"tone_p8.txt"];
@@ -852,12 +853,8 @@ static void TESettingsLoadThirdPartyHook(id self, SEL _cmd, id completion) {
     if (TEPrefBool(kHideSettingsAppListKey, YES)) {
         TEPLog("[prefs] loadThirdParty skipping orig");
         if (completion) {
-            void (^block)(id) = (void (^)(id))completion;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                TEPLog("[prefs] loadThirdParty calling completion");
-                block(@[]);
-                TEPLog("[prefs] loadThirdParty completion returned");
-            });
+            const char *sig = _Block_signature(completion);
+            TEPLog([[NSString stringWithFormat:@"[prefs] loadThirdParty completion sig=%s (skip call)", sig ?: "(null)"] UTF8String]);
         }
         return;
     }
