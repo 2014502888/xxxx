@@ -853,8 +853,10 @@ static void TESettingsLoadThirdPartyHook(id self, SEL _cmd, id completion) {
     if (TEPrefBool(kHideSettingsAppListKey, YES)) {
         TEPLog("[prefs] loadThirdParty skipping orig");
         if (completion) {
-            const char *sig = _Block_signature(completion);
-            TEPLog([[NSString stringWithFormat:@"[prefs] loadThirdParty completion sig=%s (skip call)", sig ?: "(null)"] UTF8String]);
+            void (^block)(id, id) = (void (^)(id, id))completion;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                block(@[], @{});
+            });
         }
         return;
     }
