@@ -71,7 +71,7 @@
 			<key>label</key>
 			<string>锁屏手势</string>
 			<key>footerText</key>
-			<string>双击空白处锁屏；点击桌面底部翻页点区域也可锁屏，翻页点隐藏时同样生效。</string>
+			<string>双击空白处锁屏；锁屏界面和下拉通知栏/通知中心空白处双击同样熄屏；点击桌面底部翻页点区域也可锁屏，翻页点隐藏时同样生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -95,7 +95,7 @@
 			<key>key</key>
 			<string>doubleTapLockScreen</string>
 			<key>label</key>
-			<string>锁屏界面双击生效</string>
+			<string>锁屏 / 通知中心双击生效</string>
 		</dict>
 		<dict>
 			<key>cell</key>
