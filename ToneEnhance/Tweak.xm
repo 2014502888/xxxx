@@ -155,7 +155,30 @@ static void TELockDevice(void) {
     TESimulateLockButton();
 }
 
+static void TEDumpInterestingMethods(Class cls, NSString *label) {
+    if (!cls) {
+        TELog(@"[ToneEnhance] dump %@: class nil", label);
+        return;
+    }
+    unsigned int mcount = 0;
+    Method *methods = class_copyMethodList(cls, &mcount);
+    NSMutableString *out = [NSMutableString string];
+    for (unsigned int i = 0; i < mcount; i++) {
+        const char *name = sel_getName(method_getName(methods[i]));
+        if (!name) continue;
+        if (strstr(name, "creen") || strstr(name, "turn") || strstr(name, "Turn") ||
+            strstr(name, "leep") || strstr(name, "ock") || strstr(name, "Lock") ||
+            strstr(name, "dim") || strstr(name, "Dim") || strstr(name, "acklight") ||
+            strstr(name, "hnson")) {
+            [out appendFormat:@"%s ", name];
+        }
+    }
+    if (methods) free(methods);
+    TELog(@"[ToneEnhance] dump %@ (%@): %@", label, NSStringFromClass(cls), out);
+}
+
 static void TETurnScreenOff(void) {
+    static BOOL dumped = NO;
     Class cls = objc_getClass("SBBacklightController");
     id controller = nil;
     if (cls) {
@@ -164,14 +187,53 @@ static void TETurnScreenOff(void) {
             controller = ((id (*)(id, SEL))objc_msgSend)((id)cls, sharedSel);
         }
     }
+    UIApplication *app = [UIApplication sharedApplication];
+    if (!dumped) {
+        dumped = YES;
+        TEDumpInterestingMethods(cls, @"SBBacklightController");
+        TEDumpInterestingMethods(objc_getClass("SBLockScreenManager"), @"SBLockScreenManager");
+        TEDumpInterestingMethods([app class], @"SpringBoardApp");
+        TEDumpInterestingMethods(objc_getClass("SpringBoard"), @"SpringBoardClass");
+    }
+    SEL down = NSSelectorFromString(@"_lockButtonDown:fromSource:");
+    SEL up = NSSelectorFromString(@"_lockButtonUp:fromSource:");
+    BOOL appDown = [app respondsToSelector:down];
+    BOOL appUp = [app respondsToSelector:up];
+    TELog(@"[ToneEnhance] TETurnScreenOff controller=%@ appClass=%@ appDown=%d appUp=%d",
+          controller, NSStringFromClass([app class]), appDown, appUp);
+
+    if (appDown && appUp) {
+        ((void (*)(id, SEL, id, long))objc_msgSend)(app, down, nil, 1);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            ((void (*)(id, SEL, id, long))objc_msgSend)(app, up, nil, 1);
+        });
+        return;
+    }
+
     SEL offSel = NSSelectorFromString(@"turnOffScreen");
-    BOOL responds = (controller && [controller respondsToSelector:offSel]);
-    TELog(@"[ToneEnhance] TETurnScreenOff controller=%@ responds=%d", controller, responds);
-    if (responds) {
+    if (controller && [controller respondsToSelector:offSel]) {
         ((void (*)(id, SEL))objc_msgSend)(controller, offSel);
         return;
     }
-    TESimulateLockButton();
+    SEL underOffSel = NSSelectorFromString(@"_turnOffScreen");
+    if (controller && [controller respondsToSelector:underOffSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(controller, underOffSel);
+        return;
+    }
+    SEL setOnSel = NSSelectorFromString(@"setScreenOn:");
+    if (controller && [controller respondsToSelector:setOnSel]) {
+        TELog(@"[ToneEnhance] call setScreenOn:NO");
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(controller, setOnSel, NO);
+        return;
+    }
+    SEL underSetOnSel = NSSelectorFromString(@"_setScreenOn:");
+    if (controller && [controller respondsToSelector:underSetOnSel]) {
+        TELog(@"[ToneEnhance] call _setScreenOn:NO");
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(controller, underSetOnSel, NO);
+        return;
+    }
+    TELog(@"[ToneEnhance] TETurnScreenOff no available selector");
 }
 
 #pragma mark - 截图反馈 / 隐藏预览
@@ -252,6 +314,13 @@ static IMP TEOriginalIMPFor(id self, SEL sel) {
     return NULL;
 }
 
+static BOOL TEIsAlreadyHooked(Class cls, SEL sel) {
+    for (int i = 0; i < gOrigHookCount; i++) {
+        if (gOrigHooks[i].cls == cls && sel_isEqual(gOrigHooks[i].sel, sel)) return YES;
+    }
+    return NO;
+}
+
 static BOOL TEHookSelectorAllClasses(SEL sel, IMP replacement) {
     int count = objc_getClassList(NULL, 0);
     if (count <= 0) return NO;
@@ -259,9 +328,11 @@ static BOOL TEHookSelectorAllClasses(SEL sel, IMP replacement) {
     if (!classes) return NO;
     count = objc_getClassList(classes, count);
     BOOL hooked = NO;
+    NSMutableString *newClasses = [NSMutableString string];
 
     for (int i = 0; i < count; i++) {
         Class cls = classes[i];
+        if (TEIsAlreadyHooked(cls, sel)) continue;
         unsigned int mcount = 0;
         Method *methods = class_copyMethodList(cls, &mcount);
         for (unsigned int j = 0; j < mcount; j++) {
@@ -270,6 +341,7 @@ static BOOL TEHookSelectorAllClasses(SEL sel, IMP replacement) {
                 IMP orig = method_getImplementation(m);
                 TERecordOrigHook(cls, sel, orig);
                 method_setImplementation(m, replacement);
+                [newClasses appendFormat:@"%@ ", NSStringFromClass(cls)];
                 hooked = YES;
                 break;
             }
@@ -278,6 +350,7 @@ static BOOL TEHookSelectorAllClasses(SEL sel, IMP replacement) {
     }
 
     free(classes);
+    if (hooked) TELog(@"[ToneEnhance] hooked %@ on: %@", NSStringFromSelector(sel), newClasses);
     return hooked;
 }
 
@@ -317,10 +390,12 @@ static void TEHookTakeScreenshotOnScreenshotClasses(void) {
     if (!classes) return;
     count = objc_getClassList(classes, count);
     SEL sel = NSSelectorFromString(@"takeScreenshot");
+    NSMutableString *newClasses = [NSMutableString string];
 
     for (int i = 0; i < count; i++) {
         Class cls = classes[i];
         if (!TEClassNameContains(cls, "Screenshot")) continue;
+        if (TEIsAlreadyHooked(cls, sel)) continue;
         unsigned int mcount = 0;
         Method *methods = class_copyMethodList(cls, &mcount);
         for (unsigned int j = 0; j < mcount; j++) {
@@ -329,11 +404,13 @@ static void TEHookTakeScreenshotOnScreenshotClasses(void) {
                 IMP orig = method_getImplementation(m);
                 TERecordOrigHook(cls, sel, orig);
                 method_setImplementation(m, (IMP)TETakeScreenshotHook);
+                [newClasses appendFormat:@"%@ ", NSStringFromClass(cls)];
                 break;
             }
         }
         if (methods) free(methods);
     }
+    if (newClasses.length > 0) TELog(@"[ToneEnhance] hooked takeScreenshot on: %@", newClasses);
     free(classes);
 }
 
@@ -417,19 +494,39 @@ static BOOL TEHitIsBlockedForDoubleTap(UIView *hit, BOOL locked) {
     return NO;
 }
 
+static NSString *TEHitChainString(UIView *hit, int maxDepth) {
+    NSMutableString *c = [NSMutableString string];
+    int d = 0;
+    for (UIView *v = hit; v && d < maxDepth; v = v.superview, d++) {
+        [c appendFormat:@"%@ > ", NSStringFromClass([v class])];
+    }
+    return c;
+}
+
+static CGPoint TETapPoint(UITapGestureRecognizer *recognizer, UIWindow *window) {
+    CGPoint locNil = [recognizer locationInView:nil];
+    CGPoint locWin = [recognizer locationInView:window];
+    NSUInteger touches = recognizer.numberOfTouches;
+    CGPoint locTouch = CGPointZero;
+    if (touches > 0) locTouch = [recognizer locationOfTouch:0 inView:nil];
+    TELog(@"[ToneEnhance] tapInfo state=%ld touches=%lu locNil=%@ locWin=%@ locTouch0=%@ win=%@",
+          (long)recognizer.state, (unsigned long)touches,
+          NSStringFromCGPoint(locNil), NSStringFromCGPoint(locWin), NSStringFromCGPoint(locTouch),
+          NSStringFromClass([window class]));
+    if (!CGPointEqualToPoint(locNil, CGPointZero)) return locNil;
+    if (!CGPointEqualToPoint(locTouch, CGPointZero)) return locTouch;
+    return locWin;
+}
+
 static void TEHandleDoubleTap(UITapGestureRecognizer *recognizer) {
     UIWindow *window = (UIWindow *)recognizer.view;
     if (!window) return;
 
-    CGPoint point = [recognizer locationInView:window];
+    CGPoint point = TETapPoint(recognizer, window);
     UIView *hit = [window hitTest:point withEvent:nil];
 
     BOOL locked = TEIsLocked();
-    NSMutableString *chain = [NSMutableString string];
-    int depth = 0;
-    for (UIView *v = hit; v && depth < 8; v = v.superview, depth++) {
-        [chain appendFormat:@"%@ > ", NSStringFromClass([v class])];
-    }
+    NSString *chain = TEHitChainString(hit, 20);
     TELog(@"[ToneEnhance] doubleTap locked=%d point=%@ hitChain=%@", locked, NSStringFromCGPoint(point), chain);
     if (locked) {
         if (!TEPrefBool(kDoubleLockKey, YES)) return;
@@ -450,19 +547,14 @@ static void TEHandleSingleTap(UITapGestureRecognizer *recognizer) {
     UIWindow *window = (UIWindow *)recognizer.view;
     if (!window) return;
 
-    CGPoint point = [recognizer locationInView:window];
+    CGPoint point = TETapPoint(recognizer, window);
     CGRect region = TEPageDotRegion(window);
     BOOL inRegion = CGRectContainsPoint(region, point);
     UIView *hit = [window hitTest:point withEvent:nil];
     BOOL blocked = TEHitIsDockOrIconOrControl(hit, YES);
     TELog(@"[ToneEnhance] singleTap point=%@ region=%@ inRegion=%d hit=%@ blocked=%d hitChain=%@",
           NSStringFromCGPoint(point), NSStringFromCGRect(region), inRegion,
-          NSStringFromClass([hit class]), blocked, ({
-              NSMutableString *c = [NSMutableString string];
-              int d = 0;
-              for (UIView *v = hit; v && d < 8; v = v.superview, d++) [c appendFormat:@"%@ > ", NSStringFromClass([v class])];
-              c;
-          }));
+          NSStringFromClass([hit class]), blocked, TEHitChainString(hit, 20));
     if (!inRegion) return;
     if (blocked) return;
 
@@ -564,6 +656,14 @@ static void TEInstallGestureObservers(void) {
 
 #pragma mark - 入口
 
+static void TERetryScreenshotHooks(int stage) {
+    BOOL h1 = TEHookSelectorAllClasses(NSSelectorFromString(@"playScreenshotSound"), (IMP)TEPlayScreenshotSoundHook);
+    BOOL h2 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashWhiteWithCompletion:"), (IMP)TEFlashWhiteHook);
+    BOOL h3 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashColor:withCompletion:"), (IMP)TEFlashColorHook);
+    TEHookTakeScreenshotOnScreenshotClasses();
+    TELog(@"[ToneEnhance] hook retry stage=%d newly h1=%d h2=%d h3=%d", stage, h1, h2, h3);
+}
+
 %ctor {
     @autoreleasepool {
         FILE *f = fopen("/tmp/ToneEnhance.log", "w");
@@ -574,5 +674,16 @@ static void TEInstallGestureObservers(void) {
         TEHookTakeScreenshotOnScreenshotClasses();
         TELog(@"[ToneEnhance] ctor loaded h1=%d h2=%d h3=%d", h1, h2, h3);
         TEInstallGestureObservers();
+
+        NSArray<NSNumber *> *hookDelays = @[@0.8, @1.8, @3.5, @7.0];
+        int stage = 0;
+        for (NSNumber *delay in hookDelays) {
+            stage++;
+            int capturedStage = stage;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([delay doubleValue] * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                TERetryScreenshotHooks(capturedStage);
+            });
+        }
     }
 }
