@@ -718,8 +718,15 @@ static void TEDebugDumpView(UIView *v, int depth, NSMutableString *out, int *bud
     if (!v || v.hidden || v.alpha < 0.01 || depth > 7 || *budget <= 0) return;
     (*budget)--;
     for (int i = 0; i < depth; i++) [out appendString:@"  "];
-    [out appendFormat:@"V %s frame=%@\n", class_getName([v class]),
-        NSStringFromCGRect([v convertRect:v.bounds toView:nil])];
+    if ([v isKindOfClass:[UIScrollView class]]) {
+        UIScrollView *sv = (UIScrollView *)v;
+        [out appendFormat:@"V %s frame=%@ offset=%@ content=%@\n", class_getName([v class]),
+            NSStringFromCGRect([v convertRect:v.bounds toView:nil]),
+            NSStringFromCGPoint(sv.contentOffset), NSStringFromCGSize(sv.contentSize)];
+    } else {
+        [out appendFormat:@"V %s frame=%@\n", class_getName([v class]),
+            NSStringFromCGRect([v convertRect:v.bounds toView:nil])];
+    }
     for (UIView *sub in v.subviews) TEDebugDumpView(sub, depth + 1, out, budget);
 }
 
@@ -734,40 +741,40 @@ static void TEDebugDumpUI(void) {
         int budget = 120;
         TEDebugDumpView(w, 1, out, &budget);
     }
-    // 仅 dump 一次候选类的方法列表
-    static BOOL dumpedClasses = NO;
-    if (!dumpedClasses) {
-        dumpedClasses = YES;
-        int count = objc_getClassList(NULL, 0);
-        Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
-        count = objc_getClassList(classes, count);
-        for (int i = 0; i < count; i++) {
-            const char *name = class_getName(classes[i]);
-            if (!name) continue;
-            if (strstr(name, "CoverSheet") || strstr(name, "NotificationCenter") ||
-                strstr(name, "CombinedList") || strstr(name, "NotificationList")) {
-                [out appendFormat:@"CLASS %s\n", name];
-                unsigned int mcount = 0;
-                Method *methods = class_copyMethodList(classes[i], &mcount);
-                for (unsigned int j = 0; j < mcount && j < 200; j++) {
-                    [out appendFormat:@"  - %s\n", sel_getName(method_getName(methods[j]))];
+    [out writeToFile:@"/tmp/tone_ui_dump.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+static void TEDebugDumpClassesOnce(void) {
+    NSMutableString *out = [NSMutableString string];
+    int count = objc_getClassList(NULL, 0);
+    Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
+    count = objc_getClassList(classes, count);
+    for (int i = 0; i < count; i++) {
+        const char *name = class_getName(classes[i]);
+        if (!name) continue;
+        if (strstr(name, "CoverSheet") || strstr(name, "NotificationCenter") ||
+            strstr(name, "CombinedList") || strstr(name, "NotificationList") ||
+            strstr(name, "DashBoard")) {
+            [out appendFormat:@"CLASS %s\n", name];
+            unsigned int mcount = 0;
+            Method *methods = class_copyMethodList(classes[i], &mcount);
+            for (unsigned int j = 0; j < mcount && j < 300; j++) {
+                [out appendFormat:@"  - %s\n", sel_getName(method_getName(methods[j]))];
+            }
+            if (methods) free(methods);
+            Class sup = class_getSuperclass(classes[i]);
+            if (sup) {
+                methods = class_copyMethodList(sup, &mcount);
+                [out appendFormat:@"  SUPER %s\n", class_getName(sup)];
+                for (unsigned int j = 0; j < mcount && j < 150; j++) {
+                    [out appendFormat:@"  ^ %s\n", sel_getName(method_getName(methods[j]))];
                 }
                 if (methods) free(methods);
-                // 父类的重要方法
-                Class sup = class_getSuperclass(classes[i]);
-                if (sup) {
-                    methods = class_copyMethodList(sup, &mcount);
-                    [out appendFormat:@"  SUPER %s\n", class_getName(sup)];
-                    for (unsigned int j = 0; j < mcount && j < 120; j++) {
-                        [out appendFormat:@"  ^ %s\n", sel_getName(method_getName(methods[j]))];
-                    }
-                    if (methods) free(methods);
-                }
             }
         }
-        free(classes);
     }
-    [out writeToFile:@"/tmp/tone_ui_dump.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    free(classes);
+    [out writeToFile:@"/tmp/tone_class_dump.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
 static void TEScheduleUIDump(void) {
@@ -786,6 +793,7 @@ static void TEScheduleUIDump(void) {
         TEInstallShotHooks();
         TEInstallPageControlHook();
         TEInstallGestureObservers();
+        TEDebugDumpClassesOnce();
         TEScheduleUIDump();
 
         // 部分框架类加载略晚，补扫一次（已 hook 的会跳过）
