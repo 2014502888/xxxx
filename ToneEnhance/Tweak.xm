@@ -999,29 +999,6 @@ static void TEWiFiPerformActionHook(id self, SEL _cmd, id completion) {
             ((void (*)(id, SEL))objc_msgSend)(self, updateSel);
         }
 
-        if ([[NSFileManager defaultManager] fileExistsAtPath:@"/var/mobile/Library/Preferences/te_wifi_test"]) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                UIWindow *win = [UIApplication sharedApplication].keyWindow;
-                if (!win) win = [UIApplication sharedApplication].windows.firstObject;
-                if (win) {
-                    UIGraphicsBeginImageContextWithOptions(win.bounds.size, NO, 0);
-                    [win drawViewHierarchyInRect:win.bounds afterScreenUpdates:YES];
-                    UIImage *im = UIGraphicsGetImageFromCurrentImageContext();
-                    UIGraphicsEndImageContext();
-                    NSData *d = UIImagePNGRepresentation(im);
-                    [d writeToFile:@"/var/mobile/Library/Preferences/te_wifi_shot.png" atomically:YES];
-                }
-            });
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                id mgr = TESharedInstanceOfClass("SBWiFiManager");
-                SEL s = NSSelectorFromString(@"setWiFiEnabled:");
-                if ([mgr respondsToSelector:s]) ((void (*)(id, SEL, BOOL))objc_msgSend)(mgr, s, YES);
-                s = NSSelectorFromString(@"setPowered:");
-                if ([mgr respondsToSelector:s]) ((void (*)(id, SEL, BOOL))objc_msgSend)(mgr, s, YES);
-                SEL us = NSSelectorFromString(@"_updateState");
-                if ([self respondsToSelector:us]) ((void (*)(id, SEL))objc_msgSend)(self, us);
-            });
-        }
         // 直接回调关闭后的状态值 1（Off），让控制中心按钮一次到位显示为彻底关闭
         if (completion) {
             void (^done)(int64_t) = (void (^)(int64_t))completion;
