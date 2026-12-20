@@ -1,0 +1,118 @@
+name: Build ToneEnhance
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'ToneEnhance/**'
+      - '.github/workflows/build-toneenhance.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain (ldid / dpkg)
+        run: brew install ldid dpkg
+
+      - name: Setup Theos + iPhoneOS 16.5 SDK
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          THEOS_DIR="$HOME/theos"
+          if [ ! -d "$THEOS_DIR/.git" ]; then
+            git clone --recursive https://github.com/theos/theos.git "$THEOS_DIR"
+          fi
+          export THEOS="$THEOS_DIR"
+          echo "THEOS=$THEOS_DIR" >> $GITHUB_ENV
+          echo "THEOS_PACKAGE_SCHEME=rootless" >> $GITHUB_ENV
+          if [ ! -d "$THEOS_DIR/sdks/iPhoneOS16.5.sdk" ]; then
+            "$THEOS_DIR/bin/install-sdk" iPhoneOS16.5
+          fi
+          ls -la "$THEOS_DIR/sdks"
+
+      - name: Build rootless deb (arm64 + arm64e)
+        working-directory: ToneEnhance
+        run: |
+          set -o pipefail
+          make package FINALPACKAGE=1 2>&1 | tee build_log.txt
+
+      # RootHide 使用 jbroot 相对布局（/Library 就是 jbroot 内的 /Library），
+      # 所以去掉 Theos rootless 产生的 var/jb 前缀，并改成 iphoneos-arm64e + sha256 重签名。
+      - name: Repack deb for RootHide (jbroot-relative) + sha256 sign + arch iphoneos-arm64e
+        working-directory: ToneEnhance
+        run: |
+          set -e
+          src=$(ls packages/*.deb | head -1)
+          echo "built package: $src"
+          rm -rf /tmp/te_deb
+          dpkg-deb -R "$src" /tmp/te_deb
+          echo "--- original layout ---"
+          find /tmp/te_deb -type f | sed "s|/tmp/te_deb||" | sort
+
+          DEST_DYLIB=/tmp/te_deb/Library/MobileSubstrate/DynamicLibraries
+          mkdir -p "$DEST_DYLIB"
+          find /tmp/te_deb/var -type f -path '*MobileSubstrate/DynamicLibraries*' \
+            \( -name 'ToneEnhance.dylib' -o -name 'ToneEnhance.plist' \) \
+            -exec mv {} "$DEST_DYLIB/" \;
+
+          if [ -d /tmp/te_deb/var/jb/Library/PreferenceLoader ]; then
+            mkdir -p /tmp/te_deb/Library
+            cp -R /tmp/te_deb/var/jb/Library/PreferenceLoader /tmp/te_deb/Library/
+          fi
+
+          rm -rf /tmp/te_deb/var /tmp/te_deb/usr /tmp/te_deb/Library/Theos 2>/dev/null || true
+          echo "--- RootHide layout ---"
+          find /tmp/te_deb -type f | sed "s|/tmp/te_deb||" | sort
+
+          test -f "$DEST_DYLIB/ToneEnhance.dylib"
+          test -f "$DEST_DYLIB/ToneEnhance.plist"
+          test -f /tmp/te_deb/Library/PreferenceLoader/Preferences/ToneEnhance.plist
+
+          perl -pi -e 's/^Architecture: .*/Architecture: iphoneos-arm64e/' /tmp/te_deb/DEBIAN/control
+          grep -E '^(Package|Version|Architecture):' /tmp/te_deb/DEBIAN/control
+
+          for dylib in "$DEST_DYLIB/ToneEnhance.dylib"; do
+            ls -la "$dylib"
+            info=$(lipo -info "$dylib"); echo "$info"
+            echo "$info" | grep -q 'arm64e' || { echo "ERROR: arm64e slice missing: $dylib"; exit 1; }
+            ldid -Hsha256 -S "$dylib"
+            ldid -h "$dylib" | head -12
+          done
+
+          pkg=$(awk '/^Package:/{print $2}' /tmp/te_deb/DEBIAN/control)
+          ver=$(awk '/^Version:/{print $2}' /tmp/te_deb/DEBIAN/control)
+          rm -f packages/*.deb
+          dpkg-deb -b /tmp/te_deb "packages/${pkg}_${ver}_iphoneos-arm64e.deb"
+          cp "packages/${pkg}_${ver}_iphoneos-arm64e.deb" "packages/系统增强-v${ver}.deb"
+          ls -la packages/
+          for d in packages/*.deb; do dpkg-deb -c "$d" | head -20; done
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: toneenhance-build-log
+          path: |
+            ToneEnhance/build_log.txt
+          retention-days: 7
+
+      - name: Upload deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ToneEnhance-deb
+          path: ToneEnhance/packages/*.deb
+          if-no-files-found: error
+          retention-days: 30
