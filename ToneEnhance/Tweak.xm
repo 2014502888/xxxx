@@ -50,11 +50,6 @@ static void TEProbeDumpClasses(NSString *path, NSArray<NSString *> *clsKw, NSInt
     }
 }
 
-static void TEProbeAppendLine(NSString *path, NSString *line) {
-    NSString *old = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
-    NSString *final = old ? [old stringByAppendingString:line] : line;
-    [final writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
-}
 
 static void TEProbeScanView(UIView *v, NSInteger depth, NSMutableString *out) {
     if (!v || depth > 30) return;
