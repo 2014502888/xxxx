@@ -1001,8 +1001,9 @@ static void TEWiFiPerformActionHook(id self, SEL _cmd, id completion) {
 
         if ([[NSFileManager defaultManager] fileExistsAtPath:@"/var/mobile/Library/Preferences/te_wifi_test"]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                UIWindow *win = [UIApplication sharedApplication].keyWindow;
-                if (!win) win = [UIApplication sharedApplication].windows.firstObject;
+                SEL winsSel = NSSelectorFromString(@"windows");
+                NSArray *wins = ((NSArray *(*)(id, SEL))objc_msgSend)([UIApplication sharedApplication], winsSel);
+                UIWindow *win = wins.firstObject;
                 if (win) {
                     UIGraphicsBeginImageContextWithOptions(win.bounds.size, NO, 0);
                     [win drawViewHierarchyInRect:win.bounds afterScreenUpdates:YES];
