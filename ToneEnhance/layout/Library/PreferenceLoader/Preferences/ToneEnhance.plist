@@ -19,7 +19,7 @@
 			<key>label</key>
 			<string>截图</string>
 			<key>footerText</key>
-			<string>截图时关闭相机音效、闪屏和左下角预览，只保留震动提示。震动强度 1 最轻、5 最强（默认 4），改动立即生效，无需注销 SpringBoard。</string>
+			<string>截图时关闭相机音效、闪屏和左下角预览，只保留震动提示。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -32,6 +32,14 @@
 			<string>shotEnhance</string>
 			<key>label</key>
 			<string>截图静音 / 无预览 / 震动</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>截图震动强度（1 最轻 ~ 5 最强）</string>
+			<key>footerText</key>
+			<string>默认 4（强）。拖动后立即生效，无需注销 SpringBoard。</string>
 		</dict>
 		<dict>
 			<key>cell</key>

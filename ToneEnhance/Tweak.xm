@@ -12,6 +12,7 @@
 #import <objc/message.h>
 #import <dispatch/dispatch.h>
 #import <string.h>
+#import <math.h>
 
 extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
 
@@ -49,8 +50,10 @@ static int TEPrefInt(NSString *key, int defaultValue) {
     int result = defaultValue;
     CFTypeID type = CFGetTypeID(value);
     if (type == CFNumberGetTypeID()) {
-        int n = defaultValue;
-        if (CFNumberGetValue((CFNumberRef)value, kCFNumberIntType, &n)) result = n;
+        double d = (double)defaultValue;
+        if (CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &d)) {
+            result = (int)llround(d); // 滑块可能写入 3.6 之类的小数，按最接近的档位取整
+        }
     } else if (type == CFBooleanGetTypeID()) {
         result = CFBooleanGetValue((CFBooleanRef)value) ? 1 : 0;
     } else if (type == CFStringGetTypeID()) {
