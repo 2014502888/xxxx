@@ -208,6 +208,14 @@ static void TEDumpInterestingMethods(Class cls, NSString *label) {
 }
 
 static void TETurnScreenOff(void) {
+    UIApplication *app = [UIApplication sharedApplication];
+    SEL simSel = NSSelectorFromString(@"_simulateLockButtonPress");
+    if ([app respondsToSelector:simSel]) {
+        TELog(@"[ToneEnhance] TETurnScreenOff using _simulateLockButtonPress");
+        ((void (*)(id, SEL))objc_msgSend)(app, simSel);
+        return;
+    }
+
     static BOOL dumped = NO;
     Class cls = objc_getClass("SBBacklightController");
     id controller = nil;
@@ -217,7 +225,6 @@ static void TETurnScreenOff(void) {
             controller = ((id (*)(id, SEL))objc_msgSend)((id)cls, sharedSel);
         }
     }
-    UIApplication *app = [UIApplication sharedApplication];
     if (!dumped) {
         dumped = YES;
         TEDumpInterestingMethods(cls, @"SBBacklightController");
@@ -279,6 +286,7 @@ static void TEBeginShotWindow(NSString *why) {
     gShotWindowUntil = now + 1.6;
 }
 
+static BOOL TEInShotWindow(void) __attribute__((unused));
 static BOOL TEInShotWindow(void) {
     return CFAbsoluteTimeGetCurrent() < gShotWindowUntil;
 }
@@ -757,7 +765,7 @@ static void TEHandleDoubleTap(UITapGestureRecognizer *recognizer) {
     if (locked) {
         if (!TEPrefBool(kDoubleLockKey, YES)) return;
         if (TEHitIsBlockedForDoubleTap(hit, YES)) return;
-        TETurnScreenOff();
+        TELockDevice();
         return;
     }
 
