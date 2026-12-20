@@ -76,7 +76,10 @@ static void TEProbeScanView(UIView *v, NSInteger depth, NSMutableString *out) {
 static void TEProbeScanLabels(void) {
     @autoreleasepool {
         NSMutableString *out = [NSMutableString string];
-        for (UIWindow *w in [[UIApplication sharedApplication] windows]) {
+        UIApplication *app = [UIApplication sharedApplication];
+        SEL winsSel = NSSelectorFromString(@"windows");
+        NSArray *wins = [app respondsToSelector:winsSel] ? ((NSArray *(*)(id, SEL))objc_msgSend)(app, winsSel) : nil;
+        for (UIWindow *w in wins) {
             TEProbeScanView(w, 0, out);
         }
         if (out.length > 0) {
