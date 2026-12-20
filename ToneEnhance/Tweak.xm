@@ -23,6 +23,7 @@
 #import <math.h>
 #import <notify.h>
 #import <dlfcn.h>
+#import "ToneEnhanceIcons.h"
 
 extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
 
@@ -944,28 +945,19 @@ static UIImage *TEAppSettingsFolderIcon(void) {
     static BOOL gTried = NO;
     if (!gTried) {
         gTried = YES;
-        NSMutableString *dbg = [NSMutableString string];
-        NSArray *iconPaths = @[
-            @"/Library/PreferenceLoader/Preferences/ToneEnhanceAppSettingsIcon@3x.png",
-            @"/var/jb/Library/PreferenceLoader/Preferences/ToneEnhanceAppSettingsIcon@3x.png",
-            @"/private/var/jb/Library/PreferenceLoader/Preferences/ToneEnhanceAppSettingsIcon@3x.png"
-        ];
-        for (NSString *path in iconPaths) {
-            BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:path];
-            NSData *data = [NSData dataWithContentsOfFile:path];
-            UIImage *raw = [UIImage imageWithContentsOfFile:path];
-            [dbg appendFormat:@"path=%@ exists=%d dataLen=%lu raw=%@\n", path, exists ? 1 : 0,
-                              (unsigned long)[data length], raw ? [raw description] : @"nil"];
-            if (!raw) continue;
+        NSString *iconB64 = [NSString stringWithUTF8String:kTEAppSettingsIconBase64];
+        NSData *data = [[NSData alloc] initWithBase64EncodedString:iconB64 options:0];
+        UIImage *raw = data ? [UIImage imageWithData:data] : nil;
+        [data release];
+        if (raw) {
             if (raw.scale != 3.0) {
                 raw = [UIImage imageWithCGImage:raw.CGImage scale:3.0 orientation:raw.imageOrientation];
             }
-            [dbg appendFormat:@"scaled=%@ size=%@\n", raw ? [raw description] : @"nil",
-                              raw ? NSStringFromCGSize(raw.size) : @"nil"];
             gIcon = [raw retain];
-            break;
         }
-        TEDiagAppend(dbg);
+        TEDiagAppend([NSString stringWithFormat:@"embedded folderIcon=%@ size=%@\n",
+                      gIcon ? [gIcon description] : @"nil",
+                      gIcon ? NSStringFromCGSize(gIcon.size) : @"nil"]);
     }
     return gIcon;
 }
@@ -1029,6 +1021,7 @@ static id TECreateAppsFolderSpecifierFrom(NSArray *thirdParty) {
     {
         TEDiagAppend([NSString stringWithFormat:@"folderIcon=%@\n", folderIcon ? [folderIcon description] : @"nil"]);
         TEDumpSpecDiag([thirdParty count] > 0 ? [thirdParty objectAtIndex:0] : nil, "orig_first");
+        if ([thirdParty count] > 2) TEDumpSpecDiag([thirdParty objectAtIndex:2], "orig_app2");
     }
 
     // 直接新建独立的入口 specifier，不复制第三方 App 的模板，避免带出第一个 App 的 bundle/图标。
