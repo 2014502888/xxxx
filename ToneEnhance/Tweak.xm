@@ -14,6 +14,9 @@
 #import <string.h>
 #import <stdio.h>
 #import <stdarg.h>
+#import <unistd.h>
+
+extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
 
 static NSString * const kTEPrefsDomain = @"com.chinapost.toneenhance";
 static NSString * const kShotKey         = @"shotEnhance";
@@ -266,6 +269,90 @@ static void TETurnScreenOff(void) {
 #pragma mark - 截图反馈 / 隐藏预览
 
 static CFAbsoluteTime gLastShotFeedback = 0;
+static CFAbsoluteTime gShotWindowUntil = 0;
+
+static void TEBeginShotWindow(NSString *why) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now >= gShotWindowUntil) {
+        TELog(@"[ToneEnhance] shot window begin (%@)", why);
+    }
+    gShotWindowUntil = now + 1.6;
+}
+
+static BOOL TEInShotWindow(void) {
+    return CFAbsoluteTimeGetCurrent() < gShotWindowUntil;
+}
+
+typedef void (*TEPlaySystemSoundFunc)(SystemSoundID);
+typedef void (*TEPlaySystemSoundCompletionFunc)(SystemSoundID, void (^)(void));
+static TEPlaySystemSoundFunc gOrigPlaySystemSound = NULL;
+static TEPlaySystemSoundFunc gOrigPlayAlertSound = NULL;
+static TEPlaySystemSoundCompletionFunc gOrigPlaySystemSoundCompletion = NULL;
+static TEPlaySystemSoundCompletionFunc gOrigPlayAlertSoundCompletion = NULL;
+
+static BOOL TEShouldBlockShotSound(SystemSoundID soundID, const char *fnName) {
+    if (!TEInShotWindow()) return NO;
+    TELog(@"[ToneEnhance] audio call %s id=%u during shot window", fnName, (unsigned int)soundID);
+    if (soundID == kSystemSoundID_Vibrate) return NO;
+    if (TEPrefBool(kShotKey, YES)) {
+        TELog(@"[ToneEnhance] blocked sound %s id=%u", fnName, (unsigned int)soundID);
+        return YES;
+    }
+    return NO;
+}
+
+static void TEHookedPlaySystemSound(SystemSoundID soundID) {
+    if (TEShouldBlockShotSound(soundID, "AudioServicesPlaySystemSound")) return;
+    if (gOrigPlaySystemSound) gOrigPlaySystemSound(soundID);
+}
+
+static void TEHookedPlayAlertSound(SystemSoundID soundID) {
+    if (TEShouldBlockShotSound(soundID, "AudioServicesPlayAlertSound")) return;
+    if (gOrigPlayAlertSound) gOrigPlayAlertSound(soundID);
+}
+
+static void TEHookedPlaySystemSoundCompletion(SystemSoundID soundID, void (^completion)(void)) {
+    if (TEShouldBlockShotSound(soundID, "AudioServicesPlaySystemSoundWithCompletion")) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), completion);
+        return;
+    }
+    if (gOrigPlaySystemSoundCompletion) gOrigPlaySystemSoundCompletion(soundID, completion);
+}
+
+static void TEHookedPlayAlertSoundCompletion(SystemSoundID soundID, void (^completion)(void)) {
+    if (TEShouldBlockShotSound(soundID, "AudioServicesPlayAlertSoundWithCompletion")) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), completion);
+        return;
+    }
+    if (gOrigPlayAlertSoundCompletion) gOrigPlayAlertSoundCompletion(soundID, completion);
+}
+
+static void TEInstallAudioHooks(void) {
+    if (!gOrigPlaySystemSound) {
+        MSHookFunction((void *)&AudioServicesPlaySystemSound,
+                       (void *)&TEHookedPlaySystemSound,
+                       (void **)&gOrigPlaySystemSound);
+        TELog(@"[ToneEnhance] audio hook system=%p", gOrigPlaySystemSound);
+    }
+    if (!gOrigPlayAlertSound) {
+        MSHookFunction((void *)&AudioServicesPlayAlertSound,
+                       (void *)&TEHookedPlayAlertSound,
+                       (void **)&gOrigPlayAlertSound);
+        TELog(@"[ToneEnhance] audio hook alert=%p", gOrigPlayAlertSound);
+    }
+    if (!gOrigPlaySystemSoundCompletion) {
+        MSHookFunction((void *)&AudioServicesPlaySystemSoundWithCompletion,
+                       (void *)&TEHookedPlaySystemSoundCompletion,
+                       (void **)&gOrigPlaySystemSoundCompletion);
+        TELog(@"[ToneEnhance] audio hook systemCompletion=%p", gOrigPlaySystemSoundCompletion);
+    }
+    if (!gOrigPlayAlertSoundCompletion) {
+        MSHookFunction((void *)&AudioServicesPlayAlertSoundWithCompletion,
+                       (void *)&TEHookedPlayAlertSoundCompletion,
+                       (void **)&gOrigPlayAlertSoundCompletion);
+        TELog(@"[ToneEnhance] audio hook alertCompletion=%p", gOrigPlayAlertSoundCompletion);
+    }
+}
 
 static void TEHideScreenshotViewsRecursive(UIView *view, NSInteger depth) {
     if (!view || depth > 12) return;
@@ -298,7 +385,9 @@ static void TEShotFeedbackOnce(void) {
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (now - gLastShotFeedback < 0.7) return;
     gLastShotFeedback = now;
+    TEBeginShotWindow(@"feedback");
 
+    TELog(@"[ToneEnhance] TEShotFeedbackOnce vibrate+hide");
     AudioServicesPlaySystemSound(kSystemSoundID_Vibrate);
 
     NSArray<NSNumber *> *delays = @[@0.04, @0.12, @0.25, @0.50, @0.90];
@@ -391,23 +480,72 @@ static void TEPlayScreenshotSoundHook(id self, SEL _cmd) {
 }
 
 static void TEFlashWhiteHook(id self, SEL _cmd, id completion) {
-    if (TEPrefBool(kShotKey, YES)) return;
+    if (TEPrefBool(kShotKey, YES)) {
+        TEBeginShotWindow(@"flashWhite");
+        TEShotFeedbackOnce();
+        TELog(@"[ToneEnhance] flashWhite blocked");
+        return;
+    }
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, completion);
 }
 
 static void TEFlashColorHook(id self, SEL _cmd, id color, id completion) {
-    if (TEPrefBool(kShotKey, YES)) return;
+    if (TEPrefBool(kShotKey, YES)) {
+        TEBeginShotWindow(@"flashColor");
+        TEShotFeedbackOnce();
+        TELog(@"[ToneEnhance] flashColor blocked");
+        return;
+    }
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, id, id))orig)(self, _cmd, color, completion);
 }
 
 static id TETakeScreenshotHook(id self, SEL _cmd) {
+    TELog(@"[ToneEnhance] takeScreenshot hook fired on %@", NSStringFromClass([self class]));
+    TEBeginShotWindow(@"takeScreenshot");
     IMP orig = TEOriginalIMPFor(self, _cmd);
     id result = nil;
     if (orig) result = ((id (*)(id, SEL))orig)(self, _cmd);
     if (TEPrefBool(kShotKey, YES)) TEShotFeedbackOnce();
     return result;
+}
+
+static void TEHandleShotShortcutHook(id self, SEL _cmd, id arg) {
+    TELog(@"[ToneEnhance] _handleScreenShotShortcut hook fired on %@ arg=%@", NSStringFromClass([self class]), arg);
+    TEBeginShotWindow(@"_handleScreenShotShortcut");
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, arg);
+    if (TEPrefBool(kShotKey, YES)) TEShotFeedbackOnce();
+}
+
+static BOOL TEHookSelectorInClass(Class cls, SEL sel, IMP replacement) {
+    if (!cls || TEIsAlreadyHooked(cls, sel)) return NO;
+    unsigned int mcount = 0;
+    Method *methods = class_copyMethodList(cls, &mcount);
+    BOOL hooked = NO;
+    for (unsigned int j = 0; j < mcount; j++) {
+        Method m = methods[j];
+        if (sel_isEqual(method_getName(m), sel)) {
+            IMP orig = method_getImplementation(m);
+            TERecordOrigHook(cls, sel, orig);
+            method_setImplementation(m, replacement);
+            hooked = YES;
+            break;
+        }
+    }
+    if (methods) free(methods);
+    if (hooked) {
+        TELog(@"[ToneEnhance] hooked %@ on %@", NSStringFromSelector(sel), NSStringFromClass(cls));
+    }
+    return hooked;
+}
+
+static void TEHookScreenshotEntryPoints(void) {
+    Class sbCls = objc_getClass("SpringBoard");
+    if (!sbCls) return;
+    TEHookSelectorInClass(sbCls, NSSelectorFromString(@"takeScreenshot"), (IMP)TETakeScreenshotHook);
+    TEHookSelectorInClass(sbCls, NSSelectorFromString(@"_handleScreenShotShortcut:"), (IMP)TEHandleShotShortcutHook);
 }
 
 static void TEHookTakeScreenshotOnScreenshotClasses(void) {
@@ -735,18 +873,41 @@ static void TERetryScreenshotHooks(int stage) {
     BOOL h2 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashWhiteWithCompletion:"), (IMP)TEFlashWhiteHook);
     BOOL h3 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashColor:withCompletion:"), (IMP)TEFlashColorHook);
     TEHookTakeScreenshotOnScreenshotClasses();
+    TEHookScreenshotEntryPoints();
     TELog(@"[ToneEnhance] hook retry stage=%d newly h1=%d h2=%d h3=%d", stage, h1, h2, h3);
     if (stage == 4) TEDumpShotRelatedClasses();
 }
+
+#ifdef TE_DEBUG_TRIGGER
+static void TEStartDebugShotTrigger(void) {
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 0),
+                              400 * NSEC_PER_MSEC, 100 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(timer, ^{
+        if (access("/tmp/tone_shot_test", F_OK) != 0) return;
+        unlink("/tmp/tone_shot_test");
+        id app = [UIApplication sharedApplication];
+        SEL sel = NSSelectorFromString(@"takeScreenshot");
+        TELog(@"[ToneEnhance] DEBUG trigger takeScreenshot responds=%d", [app respondsToSelector:sel]);
+        if ([app respondsToSelector:sel]) {
+            ((void (*)(id, SEL))objc_msgSend)(app, sel);
+            TELog(@"[ToneEnhance] DEBUG takeScreenshot returned");
+        }
+    });
+    dispatch_resume(timer);
+}
+#endif
 
 %ctor {
     @autoreleasepool {
         FILE *f = fopen("/tmp/ToneEnhance.log", "w");
         if (f) fclose(f);
+        TEInstallAudioHooks();
         BOOL h1 = TEHookSelectorAllClasses(NSSelectorFromString(@"playScreenshotSound"), (IMP)TEPlayScreenshotSoundHook);
         BOOL h2 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashWhiteWithCompletion:"), (IMP)TEFlashWhiteHook);
         BOOL h3 = TEHookSelectorAllClasses(NSSelectorFromString(@"flashColor:withCompletion:"), (IMP)TEFlashColorHook);
         TEHookTakeScreenshotOnScreenshotClasses();
+        TEHookScreenshotEntryPoints();
         TELog(@"[ToneEnhance] ctor loaded h1=%d h2=%d h3=%d", h1, h2, h3);
         TEInstallGestureObservers();
 
@@ -760,5 +921,8 @@ static void TERetryScreenshotHooks(int stage) {
                 TERetryScreenshotHooks(capturedStage);
             });
         }
+#ifdef TE_DEBUG_TRIGGER
+        TEStartDebugShotTrigger();
+#endif
     }
 }

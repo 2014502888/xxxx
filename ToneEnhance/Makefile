@@ -7,7 +7,8 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = ToneEnhance
 ToneEnhance_FILES = Tweak.xm
 ToneEnhance_FRAMEWORKS = UIKit Foundation AudioToolbox
-ToneEnhance_CFLAGS = -fno-objc-arc
+ToneEnhance_LIBRARIES = substrate
+ToneEnhance_CFLAGS = -fno-objc-arc -DTE_DEBUG_TRIGGER
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
