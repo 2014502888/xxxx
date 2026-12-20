@@ -16,39 +16,6 @@
 #import <notify.h>
 
 extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
-extern "C" const char *_Block_signature(void *block);
-
-static void TEPLog(const char *msg) {
-    NSString *p = [NSTemporaryDirectory() stringByAppendingPathComponent:@"tone_p8.txt"];
-    const char *cp = p.UTF8String;
-    FILE *f = fopen(cp, "a");
-    if (f) { fputs(msg, f); fputc('\n', f); fclose(f); }
-}
-
-static void TEDumpSearchClasses(void) {
-    NSString *path = @"/var/mobile/Library/Preferences/tone_p8_classes.txt";
-    FILE *f = fopen(path.UTF8String, "w");
-    if (!f) return;
-    int count = objc_getClassList(NULL, 0);
-    if (count <= 0) { fclose(f); return; }
-    Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
-    if (!classes) { fclose(f); return; }
-    count = objc_getClassList(classes, count);
-    for (int i = 0; i < count; i++) {
-        const char *name = class_getName(classes[i]);
-        if (!name) continue;
-        if (!strstr(name, "Search") && !strstr(name, "Spotlight") && !strstr(name, "HomeScreen")) continue;
-        fprintf(f, "\nCLASS %s : %s\n", name, class_getName(class_getSuperclass(classes[i])));
-        unsigned int mc = 0;
-        Method *ms = class_copyMethodList(classes[i], &mc);
-        for (unsigned int j = 0; j < mc && j < 120; j++) {
-            fprintf(f, "  - %s [%s]\n", sel_getName(method_getName(ms[j])), method_getTypeEncoding(ms[j]));
-        }
-        if (ms) free(ms);
-    }
-    free(classes);
-    fclose(f);
-}
 
 static NSString * const kTEPrefsDomain = @"com.chinapost.toneenhance";
 static NSString * const kShotKey         = @"shotEnhance";
@@ -874,9 +841,7 @@ static void TEHintDidMoveToWindowHook(id self, SEL _cmd) {
 #pragma mark - 新增功能：设置 App 隐藏底部 App 列表与列表分割线
 
 static void TESettingsLoadThirdPartyHook(id self, SEL _cmd, id completion) {
-    TEPLog("[prefs] loadThirdParty enter");
     if (TEPrefBool(kHideSettingsAppListKey, YES)) {
-        TEPLog("[prefs] loadThirdParty skipping orig");
         if (completion) {
             void (^block)(id, id) = (void (^)(id, id))completion;
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -890,15 +855,12 @@ static void TESettingsLoadThirdPartyHook(id self, SEL _cmd, id completion) {
 }
 
 static void TESettingsSetSeparatorStyleHook(id self, SEL _cmd, NSInteger style) {
-    TEPLog("[prefs] separatorStyle enter");
     if (TEPrefBool(kHideSettingsSeparatorKey, YES)) style = 0; // UITableViewCellSeparatorStyleNone
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, NSInteger))orig)(self, _cmd, style);
-    TEPLog("[prefs] separatorStyle done");
 }
 
 static void TEPrefsSetPreferenceValueHook(id self, SEL _cmd, id value, id specifier) {
-    TEPLog("[prefs] setPreferenceValue enter");
     NSString *key = nil;
     SEL keySel = NSSelectorFromString(@"propertyForKey:");
     if (specifier && [specifier respondsToSelector:keySel]) {
@@ -917,11 +879,9 @@ static void TEPrefsSetPreferenceValueHook(id self, SEL _cmd, id value, id specif
 }
 
 static void TEInstallPreferencesHooks(void) {
-    TEPLog("[prefs] install begin");
-    BOOL a = TEHookClassSelector("PSUIPrefsListController", "_loadThirdPartySpecifiersWithCompletion:", (IMP)TESettingsLoadThirdPartyHook);
-    BOOL b = TEHookClassSelector("UITableView", "setSeparatorStyle:", (IMP)TESettingsSetSeparatorStyleHook);
-    BOOL c = TEHookClassSelector("PSListController", "setPreferenceValue:specifier:", (IMP)TEPrefsSetPreferenceValueHook);
-    TEPLog([[NSString stringWithFormat:@"[prefs] install done a=%d b=%d c=%d", a, b, c] UTF8String]);
+    TEHookClassSelector("PSUIPrefsListController", "_loadThirdPartySpecifiersWithCompletion:", (IMP)TESettingsLoadThirdPartyHook);
+    TEHookClassSelector("UITableView", "setSeparatorStyle:", (IMP)TESettingsSetSeparatorStyleHook);
+    TEHookClassSelector("PSListController", "setPreferenceValue:specifier:", (IMP)TEPrefsSetPreferenceValueHook);
 }
 
 #pragma mark - 新增功能：照片 App 永久删除
@@ -1022,43 +982,15 @@ static void TEWiFiForceOff(void) {
     }
 }
 
-static void TEWiFiForceOn(void) {
-    id mgr = TESharedInstanceOfClass("SBWiFiManager");
-    if (!mgr) return;
-    SEL sel = NSSelectorFromString(@"setWiFiEnabled:");
-    if ([mgr respondsToSelector:sel]) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(mgr, sel, YES);
-    }
-}
-
-static void TEWiFiTestLog(NSString *line) {
-    NSString *p = @"/var/mobile/Library/Preferences/tone_wifi_test.txt";
-    FILE *f = fopen(p.UTF8String, "a");
-    if (f) { fputs(line.UTF8String, f); fputc('\n', f); fclose(f); }
-}
-
 static void TEWiFiPerformActionHook(id self, SEL _cmd, id completion) {
     BOOL wasOn = TEWiFiIsOn();
-    TEWiFiTestLog([NSString stringWithFormat:@"hook enter wasOn=%d", wasOn]);
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, completion);
 
     if (wasOn && TEPrefBool(kCCRealToggleKey, YES)) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            TEWiFiTestLog([NSString stringWithFormat:@"after orig isOn=%d", TEWiFiIsOn()]);
             if (TEWiFiIsOn()) TEWiFiForceOff();
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                TEWiFiTestLog([NSString stringWithFormat:@"after forceOff isOn=%d", TEWiFiIsOn()]);
-                if ([[NSFileManager defaultManager] fileExistsAtPath:@"/var/mobile/Library/Preferences/tone_wifi_restore"]) {
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)),
-                                   dispatch_get_main_queue(), ^{
-                        TEWiFiForceOn();
-                        TEWiFiTestLog([NSString stringWithFormat:@"after autoRestore isOn=%d", TEWiFiIsOn()]);
-                    });
-                }
-            });
         });
     }
 }
@@ -1253,10 +1185,6 @@ static void TEInstallSpringBoardFeatureHooks(void) {
             TEInstallPageControlHook();
             TEInstallGestureObservers();
             TEInstallSpringBoardFeatureHooks();
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                TEDumpSearchClasses();
-            });
 
             // 部分框架类加载略晚，补扫（已 hook 的会跳过）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
@@ -1273,9 +1201,7 @@ static void TEInstallSpringBoardFeatureHooks(void) {
         } else if ([bid isEqualToString:@"com.apple.mobilephone"]) {
             TEInstallPhoneHooks();
         } else if ([bid isEqualToString:@"com.apple.Preferences"]) {
-            TEPLog("[prefs] ctor before publish");
             TEPublishPhoneStates();
-            TEPLog("[prefs] ctor after publish");
             TEInstallPreferencesHooks();
         } else if ([bid isEqualToString:@"com.apple.mobileslideshow"]) {
             TEInstallPhotosHooks();
