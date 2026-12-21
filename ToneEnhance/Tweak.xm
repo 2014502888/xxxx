@@ -3120,6 +3120,65 @@ static BOOL TEStatusBarTimeViewLooksValid(UIView *v) {
     return NO;
 }
 
+static int gTEDiagSBStateCount = 0;
+
+static void TEDiagDumpSBState(void) {
+    if (gTEDiagSBStateCount >= 3) return;
+    gTEDiagSBStateCount++;
+    NSMutableString *s = [NSMutableString string];
+    UIApplication *app = [UIApplication sharedApplication];
+    [s appendFormat:@"tick=%d connectedScenes=%lu\n", gTEDiagSBStateCount, (unsigned long)app.connectedScenes.count];
+    for (UIScene *sc in app.connectedScenes) {
+        [s appendFormat:@"scene=%@ state=%ld\n", NSStringFromClass([sc class]), (long)sc.activationState];
+    }
+    int wi = 0;
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        [s appendFormat:@"W[%d] %@ lvl=%.0f hid=%d a=%.2f frame=%@ scene=%@ subs=%lu\n",
+         wi++, NSStringFromClass([w class]) ?: @"?", w.windowLevel, (int)w.hidden, w.alpha,
+         NSStringFromCGRect(w.frame), NSStringFromClass([w.windowScene class]) ?: @"nil",
+         (unsigned long)w.subviews.count];
+    }
+    UIView *tv = gTEStatusBarTimeView;
+    [s appendFormat:@"TIME view=%@ text=%@ vis=%d win=%@ lvl=%.0f color=%@\n",
+     tv ? (NSStringFromClass([tv class]) ?: @"?") : @"nil",
+     tv ? TEViewTextValue(tv) : @"", (int)gTEStatusBarTimeVisible,
+     tv.window ? (NSStringFromClass([tv.window class]) ?: @"?") : @"nil",
+     gTEStatusBarTimeWindowLevel, gTEStatusBarTimeTextColor];
+    int c = 0;
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
+        NSInteger visited = 0;
+        while (stack.count && c < 120 && visited < 4000) {
+            UIView *v = [stack lastObject];
+            [stack removeLastObject];
+            visited++;
+            NSString *cls = NSStringFromClass([v class]) ?: @"";
+            id text = TEViewTextValue(v);
+            BOOL interesting = ([cls rangeOfString:@"StatusBar"].location != NSNotFound) ||
+                               ([cls rangeOfString:@"Time"].location != NSNotFound) ||
+                               ([text isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(text));
+            if (interesting) {
+                CGRect r = [v convertRect:v.bounds toView:nil];
+                [s appendFormat:@"V %@ txt=%@ hid=%d a=%.2f b=%@ r=%@ win=%@ lvl=%.0f vis=%d\n",
+                 cls, [text isKindOfClass:[NSString class]] ? text : @"", (int)v.hidden, v.alpha,
+                 NSStringFromCGRect(v.bounds), NSStringFromCGRect(r),
+                 v.window ? (NSStringFromClass([v.window class]) ?: @"?") : @"nil",
+                 v.window ? v.window.windowLevel : -1.0, (int)TEViewVisibleForStatusBar(v)];
+                c++;
+            }
+            for (UIView *sub in v.subviews) {
+                if (stack.count < 3000) [stack addObject:sub];
+            }
+        }
+    }
+    [s appendFormat:@"interesting=%d\n", c];
+    CFPreferencesSetAppValue(CFSTR("__teDiagSB"), (__bridge CFStringRef)s,
+                             (__bridge CFStringRef)kTEPrefsDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
+    [s writeToFile:@"/var/mobile/Library/Caches/te_diag_sb.txt"
+        atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 static void TEUpdateStatusBarTimeState(void) {
     UIView *cached = gTEStatusBarTimeView;
     if (cached && !TEStatusBarTimeViewLooksValid(cached)) {
@@ -3143,6 +3202,7 @@ static void TEUpdateStatusBarTimeState(void) {
         if (gTEStatusBarTimeTextColor) { [gTEStatusBarTimeTextColor release]; gTEStatusBarTimeTextColor = nil; }
         if (gTEStatusBarTimeShadowColor) { [gTEStatusBarTimeShadowColor release]; gTEStatusBarTimeShadowColor = nil; }
         if (gTEStatusBarTimeWindowScene) { [gTEStatusBarTimeWindowScene release]; gTEStatusBarTimeWindowScene = nil; }
+        TEDiagDumpSBState();
         return;
     }
 
@@ -3175,6 +3235,7 @@ static void TEUpdateStatusBarTimeState(void) {
     [gTEStatusBarTimeShadowColor release];
     gTEStatusBarTimeShadowColor = shadowColor;
     gTEStatusBarTimeShadowOffset = shadowOffset;
+    TEDiagDumpSBState();
 }
 
 static void TEApplyStatusBarTimeStyleToLabel(UILabel *label) {
