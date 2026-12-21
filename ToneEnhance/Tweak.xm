@@ -6021,6 +6021,7 @@ static void TEDiagStateCheck(void) {
 }
 
 static void TEDiagTraceModernTick(void) {
+    return; // v2.7.35 DIAG: 停用 TRACE 洪泛，避免冲掉诊断缓冲
     static CFAbsoluteTime sTraceUntil = 0.0;
     static int sLastCc = -1;
     static UIView *sLastHost = nil;
@@ -6106,6 +6107,7 @@ static void TEDiagBacktrace(NSString *tag, NSString *extra) {
         [s appendString:line];
     }
     TEDiagLog(@"BT %@ %@ | %@", tag, extra ?: @"", s);
+    TEDiagFlush();
 }
 
 static void TESBDiagEvent(UIView *v, NSString *kind) {
@@ -6153,6 +6155,7 @@ static void TEDiagDumpModernChain(UIView *modern, NSString *tag) {
         [s appendString:@" < "];
     }
     TEDiagLog(@"CCCHAIN %@ %@", tag, s);
+    TEDiagFlush();
 }
 
 static void TEDiagCoverTick(void) {
@@ -6169,6 +6172,7 @@ static void TEDiagCoverTick(void) {
         if (++n >= 16) break;
     }
     TEDiagLog(@"COVT cov=%d cc=%d vis=[%@]", cov, cc, s);
+    TEDiagFlush();
 }
 
 static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
@@ -6210,6 +6214,7 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
         if (sForceLog < 10) {
             sForceLog++;
             TEDiagLog(@"CCFORCE a=%.2f->1 win=%@", sForceModern.alpha, sForceModern.window ? (NSStringFromClass([sForceModern.window class]) ?: @"?") : @"nil");
+            TEDiagFlush();
         }
         [UIView performWithoutAnimation:^{
             sForceModern.alpha = 1.0;
