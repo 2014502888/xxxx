@@ -4905,9 +4905,35 @@ static void TEInstallStatusOverlayHooks(void) {
     // 时间显隐与颜色由 20Hz 状态检查 / 1Hz tick 同步，不 hook 系统状态栏视图
 }
 
+static void TEDebugHostDump(void) {
+    UIView *content = gTEOverlayContentView;
+    UIView *sup = content.superview;
+    UIWindow *cw = content.window;
+    NSLog(@"[TEDBG4] content=%p hidden=%d sup=%@ supWin=%@ cw=%@ frame=%@ host=%@ hostWin=%@",
+          content, content ? (int)content.hidden : -1,
+          sup ? NSStringFromClass([sup class]) : @"nil",
+          sup.window ? NSStringFromClass([sup.window class]) : @"nil",
+          cw ? NSStringFromClass([cw class]) : @"nil",
+          content ? NSStringFromCGRect(content.frame) : @"nil",
+          gTEStatusBarHostView ? NSStringFromClass([gTEStatusBarHostView class]) : @"nil",
+          gTEStatusBarHostView.window ? NSStringFromClass([gTEStatusBarHostView.window class]) : @"nil");
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        if (![w isKindOfClass:[UIWindow class]]) continue;
+        NSString *wcls = NSStringFromClass([w class]) ?: @"";
+        if ([wcls rangeOfString:@"StatusBar"].location == NSNotFound &&
+            [wcls rangeOfString:@"SceneLayout"].location == NSNotFound &&
+            ![wcls isEqualToString:@"UIWindow"]) continue;
+        UIView *m = TEFindStatusBarModernRecursive(w, 0);
+        NSLog(@"[TEDBG4] win=%@ hid=%d a=%.2f modern=%@", wcls, (int)w.hidden, w.alpha,
+              m ? NSStringFromClass([m class]) : @"nil");
+        if (m) NSLog(@"[TEDBG4]   modern hid=%d a=%.2f frame=%@ clips=%d", (int)m.hidden, m.alpha, NSStringFromCGRect(m.frame), (int)m.clipsToBounds);
+    }
+}
+
 static void TEStartStatusOverlayServices(void) {
     if (gTEOverlayServicesStarted) return;
     gTEOverlayServicesStarted = YES;
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) { (void)t; TEDebugHostDump(); }];
 
     static int sPrefsChangedToken = 0;
     notify_register_dispatch("com.chinapost.toneenhance.prefsChanged", &sPrefsChangedToken,
