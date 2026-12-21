@@ -24,6 +24,7 @@
 #import <math.h>
 #import <notify.h>
 #import <dlfcn.h>
+#import <execinfo.h>
 #import <ifaddrs.h>
 #import <net/if.h>
 #import <net/if_var.h>
@@ -6093,18 +6094,62 @@ static void TEDiagTraceModernTick(void) {
 }
 
 // ===== v2.7.34 TEMP DIAG: 定位系统隐藏/恢复 Switcher 状态栏的调用来源 =====
+static NSString *TEDiagResolveFrame(void *addr) {
+    static NSMutableDictionary *sCache = nil;
+    if (!sCache) sCache = [[NSMutableDictionary alloc] init];
+    NSNumber *key = [NSNumber numberWithUnsignedLongLong:(unsigned long long)(uintptr_t)addr];
+    NSString *cached = [sCache objectForKey:key];
+    if (cached) return cached;
+    uintptr_t a = (uintptr_t)addr;
+    Dl_info info;
+    memset(&info, 0, sizeof(info));
+    dladdr(addr, &info);
+    NSString *img = @"?";
+    if (info.dli_fname) img = [[NSString stringWithUTF8String:info.dli_fname] lastPathComponent];
+    uintptr_t bestImp = 0;
+    NSString *bestDesc = nil;
+    unsigned int ncls = 0;
+    Class *classes = objc_copyClassList(&ncls);
+    if (classes) {
+        for (unsigned i = 0; i < ncls; i++) {
+            Class cls = classes[i];
+            for (int isMeta = 0; isMeta < 2; isMeta++) {
+                Class c = isMeta ? object_getClass(cls) : cls;
+                unsigned int nm = 0;
+                Method *ms = class_copyMethodList(c, &nm);
+                for (unsigned j = 0; j < nm; j++) {
+                    uintptr_t imp = (uintptr_t)method_getImplementation(ms[j]);
+                    if (imp && imp <= a && (a - imp) < 0x20000 && imp > bestImp) {
+                        bestImp = imp;
+                        bestDesc = [NSString stringWithFormat:@"%s[%s %s]", isMeta ? "+" : "-", class_getName(cls), sel_getName(method_getName(ms[j]))];
+                    }
+                }
+                if (ms) free(ms);
+            }
+        }
+        free(classes);
+    }
+    NSString *res = nil;
+    if (bestDesc && bestImp) {
+        res = [NSString stringWithFormat:@"%@{%@+0x%lx}", bestDesc, img, (unsigned long)(a - bestImp)];
+    } else if (info.dli_fbase) {
+        res = [NSString stringWithFormat:@"%@+0x%lx", img, (unsigned long)(a - (uintptr_t)info.dli_fbase)];
+    } else {
+        res = [NSString stringWithFormat:@"%@+0x%lx", img, (unsigned long)a];
+    }
+    [sCache setObject:res forKey:key];
+    return res;
+}
+
 static void TEDiagBacktrace(NSString *tag, NSString *extra) {
-    NSArray *syms = [NSThread callStackSymbols];
+    void *frames[22];
+    int n = backtrace(frames, 22);
     NSMutableString *s = [NSMutableString string];
-    NSUInteger n = syms.count;
-    NSUInteger start = 2;
-    NSUInteger end = MIN(n, start + 18);
-    for (NSUInteger i = start; i < end; i++) {
-        NSString *line = [[syms objectAtIndex:i] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
-        line = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        if (line.length > 130) line = [line substringToIndex:130];
-        if (i > start) [s appendString:@" <- "];
-        [s appendString:line];
+    int shown = 0;
+    for (int i = 2; i < n && shown < 15; i++) {
+        if (shown > 0) [s appendString:@" <- "];
+        [s appendString:TEDiagResolveFrame(frames[i])];
+        shown++;
     }
     TEDiagLog(@"BT %@ %@ | %@", tag, extra ?: @"", s);
     TEDiagFlush();
@@ -6113,12 +6158,12 @@ static void TEDiagBacktrace(NSString *tag, NSString *extra) {
 static void TESBDiagEvent(UIView *v, NSString *kind) {
     static int sCount = 0;
     static CFAbsoluteTime sLast = 0.0;
-    if (!v || sCount >= 30) return;
+    if (!v || sCount >= 80) return;
     UIWindow *w = v.window;
     NSString *wc = w ? (NSStringFromClass([w class]) ?: @"?") : @"nil";
     if (w && [wc rangeOfString:@"SwitcherWindow"].location == NSNotFound) return;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (now - sLast < 0.1) return;
+    if (now - sLast < 0.004) return;
     sLast = now;
     sCount++;
     int cc = TEControlCenterPresented() ? 1 : 0;
