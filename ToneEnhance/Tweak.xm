@@ -32,17 +32,6 @@
 extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
 
 static NSString * const kTEPrefsDomain = @"com.chinapost.toneenhance";
-
-static int gTETraceCount = 0;
-static void TETrace(NSString *msg) {
-    if (gTETraceCount > 90) return;
-    gTETraceCount++;
-    CFStringRef oldRef = (CFStringRef)CFPreferencesCopyAppValue(CFSTR("__teTrace"), (CFStringRef)kTEPrefsDomain);
-    NSString *old = oldRef ? [(NSString *)oldRef autorelease] : @"";
-    NSString *out = [NSString stringWithFormat:@"%@[%d] %@\n", old, gTETraceCount, msg ?: @""];
-    CFPreferencesSetAppValue(CFSTR("__teTrace"), (__bridge CFStringRef)out, (__bridge CFStringRef)kTEPrefsDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
-}
 static NSString * const kShotKey         = @"shotEnhance";
 static NSString * const kDoubleHomeKey   = @"doubleTapLockHome";
 static NSString * const kDoubleLockKey   = @"doubleTapLockScreen";
@@ -3429,7 +3418,6 @@ static TEStatusBarOverlayHost *TEOverlayHostForForegroundView(UIView *fg) {
     for (int i = 0; i < kTEOverlayHostMax; i++) {
         if (gTEOverlayHosts[i].fg == fg) return &gTEOverlayHosts[i];
     }
-    TETrace([NSString stringWithFormat:@"host create fg=%@", NSStringFromClass([fg class])]);
 
     // 清理已经脱离窗口树的旧宿主，腾出槽位
     for (int i = 0; i < kTEOverlayHostMax; i++) {
@@ -3453,7 +3441,6 @@ static TEStatusBarOverlayHost *TEOverlayHostForForegroundView(UIView *fg) {
     [fg addSubview:host->netLabel];
     [fg addSubview:host->batteryLabel];
     [fg addSubview:host->chargeLabel];
-    TETrace(@"host labels added");
 
     if (gTEOverlayServicesStarted) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -3476,7 +3463,6 @@ static void TEScanForegroundViewsInView(UIView *v, NSInteger depth) {
 }
 
 static void TEEnsureStatusBarOverlayHosts(void) {
-    TETrace(@"ensure hosts begin");
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (!w) continue;
         NSString *wcls = NSStringFromClass([w class]) ?: @"";
@@ -3487,7 +3473,6 @@ static void TEEnsureStatusBarOverlayHosts(void) {
             TEScanForegroundViewsInView(w, 0);
         }
     }
-    TETrace(@"ensure hosts end");
 }
 
 static void TEInstallStatusOverlayHooks(void) {
@@ -3877,7 +3862,6 @@ static CGRect TEClampedOverlayFrame(CGPoint origin, CGSize size) {
 }
 
 static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics) {
-    TETrace(@"update labels begin");
     TEEnsureStatusBarOverlayHosts();
 
     BOOL cover = TEOverlayCoverSheetPresented();
@@ -3938,7 +3922,6 @@ static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics) {
                                          chgSize, chgWeight, NO, color, shadow, offset);
         }
     }
-    TETrace(@"update labels end");
 }
 
 static void TECommitStatusBarSignature(void) {
@@ -3957,53 +3940,18 @@ static void TECheckStatusBarChange(void) {
     TEOverlayTick();
 }
 
-static void TEDiagDumpOverlayHosts(void) {
-    NSMutableString *out = [NSMutableString string];
-    for (int i = 0; i < kTEOverlayHostMax; i++) {
-        TEStatusBarOverlayHost *host = &gTEOverlayHosts[i];
-        if (!host->fg) continue;
-        UIView *fg = host->fg;
-        UIWindow *win = fg.window;
-        NSMutableString *chain = [NSMutableString string];
-        UIView *p = fg;
-        int n = 0;
-        while (p && n < 8) {
-            [chain appendFormat:@"%@(h%d,a%.2f)>", NSStringFromClass([p class]), p.hidden ? 1 : 0, p.alpha];
-            p = p.superview; n++;
-        }
-        UIView *clock = TEFindClockViewInForeground(fg, 0);
-        [out appendFormat:@"host%d fg=%p win=%@ wh=%d wa=%.2f clock=%@ clockColor=%@ labels h=%d/%d/%d sup=%d/%d/%d frame=%@|%@|%@ chain=%@\n",
-         i, fg, win ? NSStringFromClass([win class]) : @"nil", win ? (win.hidden ? 1 : 0) : -1, win ? win.alpha : -1.0,
-         clock ? NSStringFromClass([clock class]) : @"nil",
-         clock ? TEColorSignature(TEResolvedColorForStatusBar(TEViewTextColorValue(clock), clock)) : @"nil",
-         host->netLabel.hidden ? 1 : 0, host->batteryLabel.hidden ? 1 : 0, host->chargeLabel.hidden ? 1 : 0,
-         host->netLabel.superview == fg ? 1 : 0, host->batteryLabel.superview == fg ? 1 : 0, host->chargeLabel.superview == fg ? 1 : 0,
-         NSStringFromCGRect(host->netLabel.frame), NSStringFromCGRect(host->batteryLabel.frame), NSStringFromCGRect(host->chargeLabel.frame),
-         chain];
-    }
-    CFPreferencesSetAppValue(CFSTR("__teDiagHosts"), (__bridge CFStringRef)out, (__bridge CFStringRef)kTEPrefsDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
-}
-
 static void TEOverlayTick(void) {
     CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
-    TETrace(@"tick begin");
     TEUpdateNetworkSpeedSample();
-    TETrace(@"tick after netsample");
     TEUpdateStatusBarTimeState();
-    TETrace(@"tick after sbstate");
 
     BOOL needBattery = TEPrefBool(kBatteryInfoEnabledKey, YES) ||
                        TEPrefBool(kChargePowerEnabledKey, YES);
     TEBatteryMetrics metrics;
     memset(&metrics, 0, sizeof(metrics));
     if (needBattery) metrics = TEGetBatteryMetrics();
-    TETrace(@"tick after battery");
 
     TEUpdateAllOverlayLabels(metrics);
-    TETrace(@"tick after labels");
-    TEDiagDumpOverlayHosts();
-    TETrace(@"tick after diag");
     TECommitStatusBarSignature();
 }
 
@@ -4021,11 +3969,8 @@ static void TEStartStatusOverlayServices(void) {
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        TETrace(@"0.4s block begin");
         TEEnsureStatusBarOverlayHosts();
-        TETrace(@"0.4s ensure end");
         TEUpdateStatusBarTimeState();
-        TETrace(@"0.4s sbstate end");
         if (gTEStatusCheckTimer) return;
         gTEStatusCheckTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         if (!gTEStatusCheckTimer) return;
