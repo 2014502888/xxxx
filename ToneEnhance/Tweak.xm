@@ -3251,6 +3251,7 @@ static void TELayoutInlinePill(UIView *pill) {
     UIButton *_weightPlusButton;
 }
 - (id)initWithKind:(TEStatusOverlayKind)kind;
+- (TEStatusOverlayKind)kind;
 - (void)refresh;
 @end
 
@@ -3349,6 +3350,10 @@ static void TELayoutInlinePill(UIView *pill) {
     [_fontPill release];
     [_weightPill release];
     [super dealloc];
+}
+
+- (TEStatusOverlayKind)kind {
+    return _kind;
 }
 
 - (void)refresh {
@@ -3476,6 +3481,7 @@ static void TELayoutInlinePill(UIView *pill) {
     UITextField *_field;
 }
 - (id)initWithKind:(TEStatusOverlayKind)kind;
+- (TEStatusOverlayKind)kind;
 - (void)refresh;
 @end
 
@@ -3538,6 +3544,10 @@ static void TELayoutInlinePill(UIView *pill) {
     [_titleLabel release];
     [_field release];
     [super dealloc];
+}
+
+- (TEStatusOverlayKind)kind {
+    return _kind;
 }
 
 - (void)refresh {
@@ -3649,6 +3659,20 @@ static void TEPrefsAttachInlineViewToCell(UITableViewCell *cell, NSString *key) 
     if (other) [other removeFromSuperview];
 
     UIView *v = [cell.contentView viewWithTag:wantedTag];
+    if (v) {
+        // cell 会被表格复用：同一个内嵌槽位换到别的功能组（如网速行→电池行）时，
+        // 必须按新的 kind 重建，否则按钮会改错偏好项。
+        BOOL sameKind = NO;
+        if (isStyle && [v isKindOfClass:[TEOverlayInlineView class]]) {
+            sameKind = ([(TEOverlayInlineView *)v kind] == kind);
+        } else if (!isStyle && [v isKindOfClass:[TEOverlayPrefixInlineView class]]) {
+            sameKind = ([(TEOverlayPrefixInlineView *)v kind] == kind);
+        }
+        if (!sameKind) {
+            [v removeFromSuperview];
+            v = nil;
+        }
+    }
     if (!v) {
         if (isStyle) {
             v = [[TEOverlayInlineView alloc] initWithKind:kind];
@@ -3702,15 +3726,30 @@ static void TEPrefsScanVisibleInlineCells(id controller, UITableView *tableView)
     gTEPrefsScanningInline = NO;
 }
 
+static BOOL gTEPrefsScanScheduled = NO;
+
 static void TEPrefsTableLayoutHook(id self, SEL _cmd) {
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
     if (![self isKindOfClass:[UITableView class]]) return;
+    // 不在 layoutSubviews 调用栈里直接改 cell 子视图（会触发重排/递归，滚动时风险高）。
+    // 合并到下一次主队列回调再挂载内嵌控件。
+    if (gTEPrefsScanScheduled) return;
     UITableView *tableView = (UITableView *)self;
     id delegate = tableView.delegate;
     if (![delegate isKindOfClass:[UIViewController class]]) return;
     if (!TEPrefsControllerHasOverlayRows(delegate)) return;
-    TEPrefsScanVisibleInlineCells(delegate, tableView);
+    gTEPrefsScanScheduled = YES;
+    id ctrl = [delegate retain];
+    UITableView *tv = [tableView retain];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gTEPrefsScanScheduled = NO;
+        if (ctrl && tv && tv.window) {
+            TEPrefsScanVisibleInlineCells(ctrl, tv);
+        }
+        [ctrl release];
+        [tv release];
+    });
 }
 
 static void TEPrefsPickOverlayLayout(id controller, NSString *key, NSString *title) {
@@ -4757,6 +4796,7 @@ typedef struct {
     UIColor *origTextColor;
     UIColor *origShadowColor;
     CGSize origShadowOffset;
+    CGFloat origAlpha;
     CFAbsoluteTime lastSeen;
     BOOL hiddenByUs;
 } TENativeClockEntry;
@@ -4781,6 +4821,10 @@ static TENativeClockEntry *TENativeClockEntryForView(UIView *v, BOOL create) {
                 SEL restoreC = NSSelectorFromString(@"setTextColor:");
                 if ([old respondsToSelector:restoreC] && gTENativeClocks[i].origTextColor) {
                     ((void (*)(id, SEL, id))objc_msgSend)(old, restoreC, gTENativeClocks[i].origTextColor);
+                }
+                SEL restoreA = NSSelectorFromString(@"setAlpha:");
+                if ([old respondsToSelector:restoreA]) {
+                    ((void (*)(id, SEL, CGFloat))objc_msgSend)(old, restoreA, gTENativeClocks[i].origAlpha > 0.01 ? gTENativeClocks[i].origAlpha : 1.0);
                 }
             }
             [gTENativeClocks[i].origTextColor release];
@@ -4810,6 +4854,10 @@ static TENativeClockEntry *TENativeClockEntryForView(UIView *v, BOOL create) {
             if ([old respondsToSelector:setC] && gTENativeClocks[slot].origTextColor) {
                 ((void (*)(id, SEL, id))objc_msgSend)(old, setC, gTENativeClocks[slot].origTextColor);
             }
+            SEL setA = NSSelectorFromString(@"setAlpha:");
+            if ([old respondsToSelector:setA]) {
+                ((void (*)(id, SEL, CGFloat))objc_msgSend)(old, setA, gTENativeClocks[slot].origAlpha > 0.01 ? gTENativeClocks[slot].origAlpha : 1.0);
+            }
         }
         [gTENativeClocks[slot].origTextColor release];
         [gTENativeClocks[slot].origShadowColor release];
@@ -4824,6 +4872,13 @@ static TENativeClockEntry *TENativeClockEntryForView(UIView *v, BOOL create) {
     e->origTextColor = [TEViewTextColorValue(v) retain];
     e->origShadowColor = [TEViewShadowColorValue(v) retain];
     e->origShadowOffset = TEViewShadowOffsetValue(v);
+    SEL alphaSel = NSSelectorFromString(@"alpha");
+    if ([v respondsToSelector:alphaSel]) {
+        CGFloat a = ((CGFloat (*)(id, SEL))objc_msgSend)(v, alphaSel);
+        e->origAlpha = (a > 0.01) ? a : 1.0;
+    } else {
+        e->origAlpha = 1.0;
+    }
     return e;
 }
 
@@ -4934,6 +4989,12 @@ static void TEApplyNativeClockHiding(BOOL hide) {
                     ((void (*)(id, SEL, CGSize))objc_msgSend)(v, setShadowOffsetSel, zero);
                 }
             }
+            // 仅靠 textColor=clear 在富文本/系统刷新样式时可能露出原生时间；
+            // 再把原生时钟文本视图 alpha 压到 0，保留占位但完全不显示。
+            SEL setAlphaSel = NSSelectorFromString(@"setAlpha:");
+            if ([v respondsToSelector:setAlphaSel]) {
+                ((void (*)(id, SEL, CGFloat))objc_msgSend)(v, setAlphaSel, 0.0);
+            }
         } else if (e->hiddenByUs) {
             if ([v respondsToSelector:setTextColorSel] && e->origTextColor) {
                 ((void (*)(id, SEL, id))objc_msgSend)(v, setTextColorSel, e->origTextColor);
@@ -4943,6 +5004,10 @@ static void TEApplyNativeClockHiding(BOOL hide) {
             }
             if ([v respondsToSelector:setShadowOffsetSel]) {
                 ((void (*)(id, SEL, CGSize))objc_msgSend)(v, setShadowOffsetSel, e->origShadowOffset);
+            }
+            SEL setAlphaSel = NSSelectorFromString(@"setAlpha:");
+            if ([v respondsToSelector:setAlphaSel]) {
+                ((void (*)(id, SEL, CGFloat))objc_msgSend)(v, setAlphaSel, e->origAlpha > 0.01 ? e->origAlpha : 1.0);
             }
             e->hiddenByUs = NO;
         }
@@ -5033,21 +5098,19 @@ static BOOL TEStatusBarViewChainVisible(UIView *view) {
 }
 
 static BOOL TEStatusBarHostStillUsable(UIView *host) {
+    // 注意：控制中心/转场期间系统会临时隐藏或淡出状态栏，但宿主视图本身仍然有效。
+    // 这里不能再检查“当前可见”，否则每次打开/关闭控制中心都会把内容抢回悬浮窗，
+    // 关闭后要等下一轮扫描/布局才挂回去，表现为“原生的先出现，自定义的晚一拍”。
     if (!host || !host.window) return NO;
     if (!gTEOverlayContentView || gTEOverlayContentView.superview != host) return NO;
-    UIView *modern = host;
-    for (UIView *v = host; v; v = v.superview) {
-        NSString *c = NSStringFromClass([v class]) ?: @"";
-        if ([c rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) { modern = v; break; }
-    }
-    return TEStatusBarViewChainVisible(modern);
+    return YES;
 }
 
 static UIView *TEResolveStatusBarHostView(void) {
-    if (TEStatusBarHostStillUsable(gTEStatusBarHostView)) return gTEStatusBarHostView;
-
     UIView *statusBarWindowModern = nil;
     UIView *sceneLayoutModern = nil;
+    UIView *statusBarWindowHiddenModern = nil;
+    UIView *sceneLayoutHiddenModern = nil;
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (![w isKindOfClass:[UIWindow class]]) continue;
         if (w == gTEFloatingOverlayWindow) continue;
@@ -5059,16 +5122,32 @@ static UIView *TEResolveStatusBarHostView(void) {
         BOOL isSceneLayoutWindow = ([wcls rangeOfString:@"SceneLayout"].location != NSNotFound);
         if (!isStatusBarWindow && !isSceneLayoutWindow) continue;
         UIView *modern = TEFindStatusBarModernRecursive(w, 0);
-        if (!modern) continue;
-        if (isStatusBarWindow) statusBarWindowModern = modern;
-        else if (isSceneLayoutWindow) sceneLayoutModern = modern;
+        if (!modern) {
+            if (isStatusBarWindow && !statusBarWindowHiddenModern) statusBarWindowHiddenModern = w;
+            else if (isSceneLayoutWindow && !sceneLayoutHiddenModern) sceneLayoutHiddenModern = w;
+            continue;
+        }
+        if (isStatusBarWindow) {
+            if (TEStatusBarViewChainVisible(modern)) statusBarWindowModern = modern;
+            else if (!statusBarWindowHiddenModern) statusBarWindowHiddenModern = modern;
+        } else if (isSceneLayoutWindow) {
+            if (TEStatusBarViewChainVisible(modern)) sceneLayoutModern = modern;
+            else if (!sceneLayoutHiddenModern) sceneLayoutHiddenModern = modern;
+        }
     }
-    // 桌面优先 UIStatusBarWindow；App 前台时该窗口 Modern alpha 为 0，改用 SceneLayout 的 Modern。
-    if (statusBarWindowModern && TEStatusBarViewChainVisible(statusBarWindowModern)) {
-        return TEFindStatusBarForegroundView(statusBarWindowModern);
+    // 优先当前真正显示的状态栏：桌面是 UIStatusBarWindow，App 前台是 SceneLayout。
+    if (statusBarWindowModern) return TEFindStatusBarForegroundView(statusBarWindowModern);
+    if (sceneLayoutModern) return TEFindStatusBarForegroundView(sceneLayoutModern);
+    // 控制中心展开等情况下两个状态栏都可能暂时不可见：
+    // 保留已经挂接的宿主，绝不切回悬浮窗，系统关闭控制中心时会连同状态栏一起带回来。
+    if (TEStatusBarHostStillUsable(gTEStatusBarHostView)) return gTEStatusBarHostView;
+    if (sceneLayoutHiddenModern) {
+        UIView *fg = TEFindStatusBarForegroundView(sceneLayoutHiddenModern);
+        if (fg) return fg;
     }
-    if (sceneLayoutModern && TEStatusBarViewChainVisible(sceneLayoutModern)) {
-        return TEFindStatusBarForegroundView(sceneLayoutModern);
+    if (statusBarWindowHiddenModern) {
+        UIView *fg = TEFindStatusBarForegroundView(statusBarWindowHiddenModern);
+        if (fg) return fg;
     }
     return nil;
 }
@@ -5574,7 +5653,8 @@ static void TEForceNativeClockHiddenIfNeeded(id self) {
     id t = TEViewTextValue(self);
     if (![t isKindOfClass:[NSString class]]) return;
     if (!TETextLooksLikeStatusBarClock(t)) return;
-    TENativeClockEntryForView(self, YES);
+    TENativeClockEntry *entry = TENativeClockEntryForView(self, YES);
+    if (entry) entry->hiddenByUs = YES;
     SEL setC = NSSelectorFromString(@"setTextColor:");
     if ([self respondsToSelector:setC]) {
         ((void (*)(id, SEL, id))objc_msgSend)(self, setC, [UIColor clearColor]);
@@ -5582,6 +5662,10 @@ static void TEForceNativeClockHiddenIfNeeded(id self) {
     SEL setSC = NSSelectorFromString(@"setShadowColor:");
     if ([self respondsToSelector:setSC]) {
         ((void (*)(id, SEL, id))objc_msgSend)(self, setSC, [UIColor clearColor]);
+    }
+    SEL setA = NSSelectorFromString(@"setAlpha:");
+    if ([self respondsToSelector:setA]) {
+        ((void (*)(id, SEL, CGFloat))objc_msgSend)(self, setA, 0.0);
     }
 }
 
@@ -5613,6 +5697,24 @@ static void TEStatusBarStringSetAttributedTextHook(id self, SEL _cmd, id text) {
     TEForceNativeClockHiddenIfNeeded(self);
 }
 
+static void TEStatusBarStringSetAlphaHook(id self, SEL _cmd, CGFloat alpha) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (!orig) return;
+    if (gTETimeFeatureEnabled) {
+        id t = TEViewTextValue(self);
+        if ([t isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(t)) {
+            TENativeClockEntry *e = TENativeClockEntryForView(self, YES);
+            if (e && !e->hiddenByUs) {
+                if (alpha > 0.01) e->origAlpha = alpha;
+                e->hiddenByUs = YES;
+            }
+            ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, 0.0);
+            return;
+        }
+    }
+    ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, alpha);
+}
+
 static void TEStatusBarStringApplyStyleHook(id self, SEL _cmd, id attrs) {
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, attrs);
@@ -5638,10 +5740,12 @@ static void TEInstallStatusBarStringHooks(void) {
         SEL setC = NSSelectorFromString(@"setTextColor:");
         SEL setT = NSSelectorFromString(@"setText:");
         SEL setA = NSSelectorFromString(@"setAttributedText:");
+        SEL setAlphaS = NSSelectorFromString(@"setAlpha:");
         SEL applyS = NSSelectorFromString(@"applyStyleAttributes:");
         if (class_getInstanceMethod(cls, setC)) TEHookMethodOnClass(cls, setC, (IMP)TEStatusBarStringSetTextColorHook);
         if (class_getInstanceMethod(cls, setT)) TEHookMethodOnClass(cls, setT, (IMP)TEStatusBarStringSetTextHook);
         if (class_getInstanceMethod(cls, setA)) TEHookMethodOnClass(cls, setA, (IMP)TEStatusBarStringSetAttributedTextHook);
+        if (class_getInstanceMethod(cls, setAlphaS)) TEHookMethodOnClass(cls, setAlphaS, (IMP)TEStatusBarStringSetAlphaHook);
         if (class_getInstanceMethod(cls, applyS)) TEHookMethodOnClass(cls, applyS, (IMP)TEStatusBarStringApplyStyleHook);
     }
     free(classes);
@@ -5660,6 +5764,11 @@ static void TEInstallStatusOverlayHooks(void) {
     if (uiSBCls) {
         TEHookMethodOnClass(uiSBCls, layoutSel, (IMP)TEStatusBarLayoutHook);
         TEHookMethodOnClass(uiSBCls, didMoveSel, (IMP)TEStatusBarDidMoveHook);
+    }
+    Class fgViewCls = objc_getClass("_UIStatusBarForegroundView");
+    if (fgViewCls) {
+        TEHookMethodOnClass(fgViewCls, layoutSel, (IMP)TEStatusBarLayoutHook);
+        TEHookMethodOnClass(fgViewCls, didMoveSel, (IMP)TEStatusBarDidMoveHook);
     }
     Class legacyCls = objc_getClass("UIStatusBar");
     if (legacyCls && legacyCls != uiSBCls) {
