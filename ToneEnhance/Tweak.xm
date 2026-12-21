@@ -4968,10 +4968,76 @@ static void TERegisterRespringListener(void) {
     });
 }
 
+static void TEDebug2LogChain(UIView *v, NSString *tag) {
+    UIWindow *win = v.window;
+    NSMutableString *chain = [NSMutableString string];
+    int idx = 0;
+    for (UIView *u = v; u && idx < 12; u = u.superview, idx++) {
+        CGRect r = CGRectZero;
+        @try { r = [u convertRect:u.bounds toView:win]; } @catch (__unused NSException *e) {}
+        [chain appendFormat:@" <- %@(f=%.0f,%.0f %.0fx%.0f h=%d a=%.2f)", NSStringFromClass([u class]) ?: @"?", r.origin.x, r.origin.y, r.size.width, r.size.height, (int)u.hidden, (double)u.alpha];
+    }
+    NSLog(@"[TEDBG2] %@ win=%@ lvl=%.0f winH=%d winA=%.2f%@", tag,
+          NSStringFromClass([win class]) ?: @"nil", (double)win.windowLevel, (int)win.hidden, (double)win.alpha, chain);
+}
+
+static void TEDebug2Scan(UIView *v, NSInteger depth, NSInteger *budget) {
+    if (!v || depth > 20 || !budget || *budget <= 0) return;
+    (*budget)--;
+    NSString *cls = NSStringFromClass([v class]) ?: @"";
+    if ([cls isEqualToString:@"_UIBatteryView"] ||
+        [cls isEqualToString:@"_UIStatusBarWifiSignalView"] ||
+        [cls isEqualToString:@"_UIStatusBarStringView"] ||
+        [cls isEqualToString:@"UIStatusBar_Modern"] ||
+        [cls isEqualToString:@"_UIStatusBar"] ||
+        [cls isEqualToString:@"SBMainDisplaySceneLayoutStatusBarView"]) {
+        TEDebug2LogChain(v, [NSString stringWithFormat:@"VIEW %@", cls]);
+    }
+    if (v == gTEOverlayContentView) TEDebug2LogChain(v, @"OUR_CONTENT");
+    for (UIView *sub in v.subviews) {
+        if (*budget <= 0) break;
+        TEDebug2Scan(sub, depth + 1, budget);
+    }
+}
+
+static void TEDebug2Dump(NSString *tag) {
+    NSLog(@"[TEDBG2] ==== %@ ====", tag);
+    NSLog(@"[TEDBG2] host=%@ hostWin=%@ hostAlpha=%.2f contentSuper=%@ contentWindow=%@ contentHidden=%d contentFrame=%@",
+          NSStringFromClass([gTEStatusBarHostView class]) ?: @"nil",
+          NSStringFromClass([gTEStatusBarHostView.window class]) ?: @"nil",
+          (double)gTEStatusBarHostView.alpha,
+          NSStringFromClass([gTEOverlayContentView.superview class]) ?: @"nil",
+          NSStringFromClass([gTEOverlayContentView.window class]) ?: @"nil",
+          (int)gTEOverlayContentView.hidden, NSStringFromCGRect(gTEOverlayContentView.frame));
+    NSArray<UIWindow *> *wins = TEAllWindowsIncludingScenes();
+    for (UIWindow *w in wins) {
+        if (!w || w == gTEFloatingOverlayWindow) continue;
+        if (!w.hidden && w.alpha > 0.01) {
+            NSLog(@"[TEDBG2] VISIBLE_WIN cls=%@ lvl=%.0f frame=%@ root=%@", NSStringFromClass([w class]) ?: @"?", (double)w.windowLevel, NSStringFromCGRect(w.frame), NSStringFromClass([w.rootViewController class]) ?: @"nil");
+        }
+        NSInteger budget = 1500;
+        TEDebug2Scan(w, 0, &budget);
+    }
+}
+
+static void TEInstallDebug2Schedule(void) {
+    static BOOL sDone = NO;
+    if (sDone) return;
+    sDone = YES;
+    for (int i = 0; i < 14; i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((1.5 + i * 1.5) * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            TEDebug2Dump([NSString stringWithFormat:@"d%d", i]);
+        });
+    }
+}
+
 %ctor {
     @autoreleasepool {
         NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
+        NSLog(@"[TEDBG2] CTOR bid=%@", bid);
         if ([bid isEqualToString:@"com.apple.springboard"]) {
+            TEInstallDebug2Schedule();
             TERegisterRespringListener();
             TEPublishPhoneStates();
             TEInstallAudioHooks();
