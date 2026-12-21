@@ -3725,6 +3725,28 @@ static void TERefreshInlineViewsFromView(UIView *view) {
 }
 
 static BOOL gTEPrefsScanningInline = NO;
+static char kTEPickCellStyleAssocKey;
+
+static void TEPrefsApplyPickCellAttributedStyle(UITableViewCell *cell) {
+    if (![cell respondsToSelector:@selector(textLabel)]) return;
+    UILabel *label = cell.textLabel;
+    NSString *full = label.text;
+    if (![full isKindOfClass:[NSString class]] || full.length == 0) return;
+    NSRange colon = [full rangeOfString:@"："];
+    if (colon.location == NSNotFound || NSMaxRange(colon) >= full.length) return;
+    NSString *marker = [NSString stringWithFormat:@"%ld|%@", (long)cell.traitCollection.userInterfaceStyle, full];
+    if ([[objc_getAssociatedObject(cell, &kTEPickCellStyleAssocKey) description] isEqualToString:marker]) return;
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:full];
+    UIFont *font = label.font ?: [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    [attr addAttributes:@{NSForegroundColorAttributeName: [UIColor labelColor], NSFontAttributeName: font}
+                  range:NSMakeRange(0, full.length)];
+    [attr addAttribute:NSForegroundColorAttributeName
+                 value:[UIColor systemBlueColor]
+                 range:NSMakeRange(NSMaxRange(colon), full.length - NSMaxRange(colon))];
+    label.attributedText = attr;
+    [attr release];
+    objc_setAssociatedObject(cell, &kTEPickCellStyleAssocKey, marker, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 
 static void TEPrefsScanVisibleInlineCells(id controller, UITableView *tableView) {
     if (!controller || !tableView || gTEPrefsScanningInline) return;
@@ -3738,10 +3760,9 @@ static void TEPrefsScanVisibleInlineCells(id controller, UITableView *tableView)
         if (!spec && ip) spec = TEPrefsControllerSpecifierAtIndexPath(controller, ip);
         NSString *action = TEPrefsSpecifierActionName(spec);
         if ([action isEqualToString:@"te_netLayoutPick"] ||
-            [action isEqualToString:@"te_battLayoutPick"]) {
-            UIColor *pickColor = [UIColor labelColor];
-            if ([cell respondsToSelector:@selector(textLabel)]) cell.textLabel.textColor = pickColor;
-            if ([cell respondsToSelector:@selector(detailTextLabel)]) cell.detailTextLabel.textColor = pickColor;
+            [action isEqualToString:@"te_battLayoutPick"] ||
+            [action isEqualToString:@"te_shotVibPick"]) {
+            TEPrefsApplyPickCellAttributedStyle(cell);
         }
         id keyObj = TEPrefsSpecifierPropertyValue(spec, @"key");
         NSString *key = [keyObj isKindOfClass:[NSString class]] ? (NSString *)keyObj : nil;
@@ -3780,6 +3801,53 @@ static void TEPrefsTableLayoutHook(id self, SEL _cmd) {
     });
 }
 
+static void TEStyleAlertActionTitleColor(UIAlertAction *action, UIColor *color) {
+    if (!action || !color) return;
+    @try {
+        [action setValue:color forKey:@"titleTextColor"];
+    } @catch (NSException *ex) {
+        (void)ex;
+    }
+}
+
+static NSString *TEShotVibrationTitleForLevel(int level) {
+    switch (level) {
+        case 5: return @"5 档 · 单次强震（最轻）";
+        case 6: return @"6 档 · 2 次叠加";
+        case 7: return @"7 档 · 3 次叠加（默认）";
+        case 8: return @"8 档 · 4 次叠加";
+        case 9: return @"9 档 · 5 次叠加";
+        case 10: return @"10 档 · 6 次叠加（最强）";
+    }
+    return @"7 档 · 3 次叠加（默认）";
+}
+
+static void TEPrefsPickShotVibration(id controller) {
+    if (![controller isKindOfClass:[UIViewController class]]) return;
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"震动强度"
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    int cur = TEPrefInt(kVibrationKey, 7);
+    if (cur < 5 || cur > 10) cur = 7;
+    for (int level = 5; level <= 10; level++) {
+        int value = level;
+        NSString *title = TEShotVibrationTitleForLevel(level);
+        NSString *actionTitle = (cur == level) ? [NSString stringWithFormat:@"✓ %@", title] : title;
+        UIAlertAction *act = [UIAlertAction actionWithTitle:actionTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            (void)action;
+            TESetPrefDouble(kVibrationKey, (double)value);
+            TEPostOverlayPrefsChanged();
+            TEPrefsRefreshOverlaySettingsUI(controller);
+        }];
+        TEStyleAlertActionTitleColor(act, [UIColor labelColor]);
+        [sheet addAction:act];
+    }
+    UIAlertAction *cancel = [UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil];
+    TEStyleAlertActionTitleColor(cancel, [UIColor labelColor]);
+    [sheet addAction:cancel];
+    [((UIViewController *)controller) presentViewController:sheet animated:YES completion:nil];
+}
+
 static void TEPrefsPickOverlayLayout(id controller, NSString *key, NSString *title) {
     if (![controller isKindOfClass:[UIViewController class]]) return;
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:title
@@ -3791,14 +3859,18 @@ static void TEPrefsPickOverlayLayout(id controller, NSString *key, NSString *tit
         int value = (int)i;
         BOOL selected = (cur == value);
         NSString *actionTitle = selected ? [NSString stringWithFormat:@"✓ %@", titles[(NSUInteger)i]] : titles[(NSUInteger)i];
-        [sheet addAction:[UIAlertAction actionWithTitle:actionTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        UIAlertAction *act = [UIAlertAction actionWithTitle:actionTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             (void)action;
             TESetPrefDouble(key, (double)value);
             TEPostOverlayPrefsChanged();
             TEPrefsRefreshOverlaySettingsUI(controller);
-        }]];
+        }];
+        TEStyleAlertActionTitleColor(act, [UIColor labelColor]);
+        [sheet addAction:act];
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    UIAlertAction *cancel = [UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil];
+    TEStyleAlertActionTitleColor(cancel, [UIColor labelColor]);
+    [sheet addAction:cancel];
     [((UIViewController *)controller) presentViewController:sheet animated:YES completion:nil];
 }
 
@@ -3869,6 +3941,9 @@ static void TEPrefsOverlayButtonAction(id self, SEL _cmd) {
     } else if ([name isEqualToString:@"te_battLayoutPick"]) {
         TEPrefsPickOverlayLayout(controller, kBatteryInfoLayoutKey, @"温度电流显示方式");
         return;
+    } else if ([name isEqualToString:@"te_shotVibPick"]) {
+        TEPrefsPickShotVibration(controller);
+        return;
     } else {
         handled = NO;
     }
@@ -3895,7 +3970,7 @@ static void TEInstallOverlayPrefActions(Class psListCls) {
         "te_netPrefixEdit", "te_netStyleEdit",
         "te_battFontMinus", "te_battFontPlus", "te_battWeightMinus", "te_battWeightPlus",
         "te_battPosLeft", "te_battPosRight", "te_battPosUp", "te_battPosDown",
-        "te_battPrefixEdit", "te_battStyleEdit", "te_netLayoutPick", "te_battLayoutPick",
+        "te_battPrefixEdit", "te_battStyleEdit", "te_netLayoutPick", "te_battLayoutPick", "te_shotVibPick",
         "te_chargeFontMinus", "te_chargeFontPlus", "te_chargeWeightMinus", "te_chargeWeightPlus",
         "te_chargePosLeft", "te_chargePosRight", "te_chargePosUp", "te_chargePosDown",
         "te_chargePrefixEdit", "te_chargeStyleEdit",
@@ -4007,6 +4082,10 @@ static void TEPrefsRefreshOverlaySettingsUI(id controller) {
         } else if ([action isEqualToString:@"te_battLayoutPick"]) {
             int layout = TEPrefInt(kBatteryInfoLayoutKey, 0);
             newLabel = [NSString stringWithFormat:@"温度电流显示方式：%@", layout == 0 ? @"上下两行显示" : @"同排一行显示"];
+        } else if ([action isEqualToString:@"te_shotVibPick"]) {
+            int level = TEPrefInt(kVibrationKey, 7);
+            if (level < 5 || level > 10) level = 7;
+            newLabel = [NSString stringWithFormat:@"震动强度：%@", TEShotVibrationTitleForLevel(level)];
         }
         if (newLabel) {
             if (![labelText isEqualToString:newLabel]) {
