@@ -6091,8 +6091,94 @@ static void TEDiagTraceModernTick(void) {
     if ((sTraceTick % 2) == 0) TEDiagFlush();
 }
 
+// ===== v2.7.34 TEMP DIAG: 定位系统隐藏/恢复 Switcher 状态栏的调用来源 =====
+static void TEDiagBacktrace(NSString *tag, NSString *extra) {
+    NSArray *syms = [NSThread callStackSymbols];
+    NSMutableString *s = [NSMutableString string];
+    NSUInteger n = syms.count;
+    NSUInteger start = 2;
+    NSUInteger end = MIN(n, start + 18);
+    for (NSUInteger i = start; i < end; i++) {
+        NSString *line = [[syms objectAtIndex:i] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+        line = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (line.length > 130) line = [line substringToIndex:130];
+        if (i > start) [s appendString:@" <- "];
+        [s appendString:line];
+    }
+    TEDiagLog(@"BT %@ %@ | %@", tag, extra ?: @"", s);
+}
+
+static void TESBDiagEvent(UIView *v, NSString *kind) {
+    static int sCount = 0;
+    static CFAbsoluteTime sLast = 0.0;
+    if (!v || sCount >= 30) return;
+    UIWindow *w = v.window;
+    NSString *wc = w ? (NSStringFromClass([w class]) ?: @"?") : @"nil";
+    if (w && [wc rangeOfString:@"SwitcherWindow"].location == NSNotFound) return;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - sLast < 0.1) return;
+    sLast = now;
+    sCount++;
+    int cc = TEControlCenterPresented() ? 1 : 0;
+    int cov = TEOverlayCoverSheetPresented() ? 1 : 0;
+    TEDiagBacktrace(@"SBSET", [NSString stringWithFormat:@"%@ cls=%@ a=%.2f lo=%.2f h=%d win=%@ cc=%d cov=%d #%d",
+                               kind, NSStringFromClass([v class]) ?: @"?", v.alpha, v.layer.opacity, v.hidden ? 1 : 0, wc, cc, cov, sCount]);
+}
+
+static void TESBDiagSetAlphaHook(id self, SEL _cmd, CGFloat alpha) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, alpha);
+    if (alpha <= 0.02 || alpha >= 0.999) {
+        TESBDiagEvent((UIView *)self, [NSString stringWithFormat:@"setAlpha(%.2f)", alpha]);
+    }
+}
+
+static void TESBDiagSetHiddenHook(id self, SEL _cmd, BOOL hidden) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, hidden);
+    if (hidden) TESBDiagEvent((UIView *)self, @"setHidden(YES)");
+}
+
+static void TEDiagDumpModernChain(UIView *modern, NSString *tag) {
+    if (!modern) { TEDiagLog(@"CCCHAIN %@ modern=nil", tag); return; }
+    NSMutableString *s = [NSMutableString string];
+    int depth = 0;
+    for (UIView *cur = modern; cur && depth < 22; cur = cur.superview, depth++) {
+        [s appendFormat:@"%@(a=%.2f,lo=%.2f,h=%d)", NSStringFromClass([cur class]) ?: @"?", cur.alpha, cur.layer.opacity, cur.hidden ? 1 : 0];
+        if ([cur isKindOfClass:[UIWindow class]]) {
+            UIWindow *w = (UIWindow *)cur;
+            [s appendFormat:@"[win h=%d a=%.2f wl=%.0f]", w.hidden ? 1 : 0, w.alpha, w.windowLevel];
+            break;
+        }
+        [s appendString:@" < "];
+    }
+    TEDiagLog(@"CCCHAIN %@ %@", tag, s);
+}
+
+static void TEDiagCoverTick(void) {
+    static int sLastCov = -1, sLastCC = -1;
+    int cov = TEOverlayCoverSheetPresented() ? 1 : 0;
+    int cc = TEControlCenterPresented() ? 1 : 0;
+    if (cov == sLastCov && cc == sLastCC) return;
+    sLastCov = cov; sLastCC = cc;
+    NSMutableString *s = [NSMutableString string];
+    int n = 0;
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        if (!w || w.hidden || w.alpha <= 0.01) continue;
+        [s appendFormat:@"%@(wl=%.0f,a=%.2f) ", NSStringFromClass([w class]) ?: @"?", w.windowLevel, w.alpha];
+        if (++n >= 16) break;
+    }
+    TEDiagLog(@"COVT cov=%d cc=%d vis=[%@]", cov, cc, s);
+}
+
 static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
-    if (!TEControlCenterPresented()) return;
+    int ccNow = TEControlCenterPresented() ? 1 : 0;
+    static int sLastCcSeen = -1;
+    static int sChainDumped = 0;
+    if (!ccNow) {
+        if (sLastCcSeen == 1) { sLastCcSeen = 0; sChainDumped = 0; }
+        return;
+    }
     static UIView *sForceModern = nil;
     if (sForceModern && !sForceModern.window) sForceModern = nil;
     if (!sForceModern) {
@@ -6111,7 +6197,15 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
             for (UIView *sub in v.subviews) [q addObject:sub];
         }
     }
+    if (sLastCcSeen != 1) {
+        sLastCcSeen = 1;
+        TEDiagDumpModernChain(sForceModern, @"ccEnter");
+    }
     if (sForceModern && sForceModern.alpha < 0.999) {
+        if (!sChainDumped) {
+            sChainDumped = 1;
+            TEDiagDumpModernChain(sForceModern, [NSString stringWithFormat:@"atHide(%.2f)", sForceModern.alpha]);
+        }
         static int sForceLog = 0;
         if (sForceLog < 10) {
             sForceLog++;
@@ -6123,7 +6217,9 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
     }
 }
 
+
 static void TECheckStatusBarChange(void) {
+    TEDiagCoverTick();
     TEForceSwitcherStatusBarVisibleDuringCC();
     TEDiagStateCheck();
     BOOL prevCover = gTECurrentCover;
@@ -6254,6 +6350,12 @@ static void TEInstallStatusOverlayHooks(void) {
     // 状态栏自定义内容以内嵌子视图挂到主状态栏 _UIStatusBarForegroundView，
     // 由系统根视图 alpha 统一控制隐藏/恢复；这里只保留原生时钟隐藏所需的 setter hook。
     TEInstallStatusBarStringHooks();
+    // v2.7.34 TEMP DIAG: Switcher 状态栏 alpha/hidden 调用栈
+    static const char *kDiagAlphaClasses[] = {"UIStatusBar_Modern", "_UIStatusBar", "_UIStatusBarForegroundView", "SBAppSwitcherPageView"};
+    for (size_t di = 0; di < sizeof(kDiagAlphaClasses) / sizeof(kDiagAlphaClasses[0]); di++) {
+        TEHookClassSelector(kDiagAlphaClasses[di], "setAlpha:", (IMP)TESBDiagSetAlphaHook);
+        TEHookClassSelector(kDiagAlphaClasses[di], "setHidden:", (IMP)TESBDiagSetHiddenHook);
+    }
 }
 
 static void TEStartStatusOverlayServices(void) {
