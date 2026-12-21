@@ -5497,6 +5497,39 @@ static UIView *TEGraceWrapForPageView(UIView *pageView) {
     return gTEGraceWrapView;
 }
 
+static void TEDiagFlush(void);
+
+static BOOL TEFindControlCenterStatusBarHost(UIView **outHost) {
+    // v2.7.38: 控制中心打开时，屏幕上真正可见的是控制中心窗口（SBControlCenterWindow）自己的 UIStatusBar_Modern，
+    // 原生时间/WiFi/电池就在它里面（由 ControlCenterUI 创建）。把内容挂进这套状态栏，随控制中心滑入/滑出一起动画。
+    if (outHost) *outHost = nil;
+    if (!TEControlCenterPresented()) return NO;
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        if (!w || w.hidden || w.alpha <= 0.01) continue;
+        NSString *wcls = NSStringFromClass([w class]) ?: @"";
+        if ([wcls rangeOfString:@"ControlCenter"].location == NSNotFound &&
+            [wcls rangeOfString:@"CCUI"].location == NSNotFound) continue;
+        if (w.windowLevel < UIWindowLevelStatusBar - 80.0) continue;
+        if (w.bounds.size.width < 20.0 || w.bounds.size.height < 20.0) continue;
+        NSInteger cnt = 0;
+        UIView *m = TEFindVisibleStatusBarModernDeep(w, w, &cnt);
+        if (!m) continue;
+        UIView *host = TEOverlayHostFromStatusBarModern(m);
+        if (!host) continue;
+        static int sCCHostLog = 0;
+        if (sCCHostLog < 8) {
+            sCCHostLog++;
+            TEDiagLog(@"CCHOST win=%@ modern=%@ host=%@ f=(%.0f,%.0f,%.0f,%.0f)",
+                      wcls, NSStringFromClass([m class]) ?: @"?", NSStringFromClass([host class]) ?: @"?",
+                      host.bounds.origin.x, host.bounds.origin.y, host.bounds.size.width, host.bounds.size.height);
+            TEDiagFlush();
+        }
+        if (outHost) *outHost = host;
+        return YES;
+    }
+    return NO;
+}
+
 static UIView *TEFindStatusBarHostView(void) {
     // iOS 15 实测有四套状态栏实例：
     // 1) 主屏/锁屏：UIStatusBarWindow 里的 UIStatusBar_Modern（alpha=1）；
@@ -5506,6 +5539,8 @@ static UIView *TEFindStatusBarHostView(void) {
     //    期间 Switcher 那套先淡出约 1 秒，这段时间屏幕上出现的就是它（只有原生图标）。
     //    v2.7.27 起作为过渡兜底宿主，避免这段空窗期我们的内容缺失；
     // 4) 控制中心自己的窗口（跳过）。
+    UIView *ccHost = nil;
+    if (TEFindControlCenterStatusBarHost(&ccHost) && ccHost) return ccHost;
     UIWindow *statusWin = nil;
     UIWindow *switcherWin = nil;
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
@@ -5603,6 +5638,12 @@ static void TEReloadOverlayFeatureFlags(void) {
 
 static void TEOverlayCurrentStyle(UIColor **outColor, UIColor **outShadow, CGSize *outOffset) {
     BOOL cover = gTECurrentCover;
+    BOOL inCCHost = NO;
+    if (!cover && gTEOverlayHostView) {
+        NSString *hwc = gTEOverlayHostView.window ? (NSStringFromClass([gTEOverlayHostView.window class]) ?: @"") : @"";
+        if ([hwc rangeOfString:@"ControlCenter"].location != NSNotFound || [hwc rangeOfString:@"CCUI"].location != NSNotFound) inCCHost = YES;
+    }
+    if (inCCHost) cover = YES;
     UIColor *color = cover ? [UIColor whiteColor] : (gTEStatusBarTimeTextColor ?: [UIColor whiteColor]);
     UIColor *shadow = cover ? nil : gTEStatusBarTimeShadowColor;
     CGSize offset = cover ? CGSizeZero : gTEStatusBarTimeShadowOffset;
