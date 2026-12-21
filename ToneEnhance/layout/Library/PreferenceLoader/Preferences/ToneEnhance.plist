@@ -19,7 +19,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>截图时关闭相机音效、闪屏和左下角预览，只保留震动提示。震动强度以 5 档（最强单次震动）为最轻，6~10 档每档多叠加一次强震，默认 7 档；改动立即生效，无需注销 SpringBoard。</string>
+			<string>截图时关闭相机音效、闪屏和左下角预览，只保留震动提示。震动强度以 5 档（最强单次震动）为最轻，6~10 档每档多叠加一次强震，默认 7 档；以上功能修改后建议注销 SpringBoard 生效。</string>
 			<key>label</key>
 			<string>截图</string>
 		</dict>
@@ -70,8 +70,6 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>双击空白处锁屏；锁屏界面和下拉通知栏/通知中心空白处双击同样熄屏；点击桌面底部翻页点区域也可锁屏，翻页点隐藏时同样生效。</string>
 			<key>label</key>
 			<string>锁屏手势</string>
 		</dict>
@@ -322,8 +320,6 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>禁用左滑相机后，锁屏主界面向左滑完全无反应（不再进入相机页面，也不会出现页面滑动/回弹）；隐藏返回导航会去掉应用间跳转后左上角“返回前一个 App”的文字；状态栏相机/麦克风提示点与控制中心顶部“相机/麦克风，最近”使用记录独立控制。以上功能修改后建议注销 SpringBoard 生效。</string>
 			<key>label</key>
 			<string>锁屏相机与状态栏</string>
 		</dict>

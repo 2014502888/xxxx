@@ -2613,8 +2613,23 @@ static double TEOverlayFontSizePref(NSString *key) {
     return round(TEClampedFontSize(TEPrefDouble(key, def), def));
 }
 
-static double TEOverlayPositionStepPref(void) {
-    double step = round(TEPrefDouble(kOverlayMoveStepKey, kTEPositionStepDefault));
+static NSString *TEOverlayMoveStepKey(TEStatusOverlayKind kind) {
+    switch (kind) {
+        case TEStatusOverlayKindNetwork: return @"netSpeedMoveStep";
+        case TEStatusOverlayKindBattery: return @"batteryInfoMoveStep";
+        case TEStatusOverlayKindCharge: return @"chargePowerMoveStep";
+        case TEStatusOverlayKindTime: return @"timeOverlayMoveStep";
+    }
+    return @"netSpeedMoveStep";
+}
+
+static double TEOverlayPositionStepPrefForKind(TEStatusOverlayKind kind) {
+    TEMigrateOverlayPrefsIfNeeded();
+    double step = 0.0;
+    if (!TEPrefDoubleValue(TEOverlayMoveStepKey(kind), &step)) {
+        step = TEPrefDouble(kOverlayMoveStepKey, kTEPositionStepDefault);
+    }
+    step = round(step);
     if (!isfinite(step) || step <= 0.0) step = kTEPositionStepDefault;
     return MIN(MAX(step, kTEPositionStepMin), kTEPositionStepMax);
 }
@@ -2808,10 +2823,10 @@ static void TEPrefsChangePosition(TEStatusOverlayKind kind, CGFloat dx, CGFloat 
     TEOverlaySaveOrigin(kind, p);
 }
 
-static void TEPrefsChangeMoveStep(double delta) {
-    double step = TEOverlayPositionStepPref() + delta;
+static void TEPrefsChangeMoveStep(TEStatusOverlayKind kind, double delta) {
+    double step = TEOverlayPositionStepPrefForKind(kind) + delta;
     step = MIN(MAX(step, kTEPositionStepMin), kTEPositionStepMax);
-    TESetPrefDouble(kOverlayMoveStepKey, step);
+    TESetPrefDouble(TEOverlayMoveStepKey(kind), step);
 }
 
 static void TEPrefsGetKindPrefKeys(TEStatusOverlayKind kind, NSString **fontKey, NSString **weightKey,
@@ -3130,7 +3145,7 @@ static NSString *TEPrefsPositionTitleForKind(TEStatusOverlayKind kind) {
     (void)title; (void)prefixKey;
     double fontSize = TEOverlayFontSizePref(fontKey);
     int weight = TEOverlayWeightPref(weightKey, legacyBoldKey);
-    double step = TEOverlayPositionStepPref();
+    double step = TEOverlayPositionStepPrefForKind(_kind);
     CGPoint pos = TEClampPrefsPosition(_kind, TEOverlaySavedOrigin(_kind));
 
     _summaryLabel.text = [NSString stringWithFormat:@"位置 X=%.0f · Y=%.0f ｜ 粗细 %d/15（%@） ｜ 字号 %.0f pt",
@@ -3154,7 +3169,7 @@ static NSString *TEPrefsPositionTitleForKind(TEStatusOverlayKind kind) {
 }
 
 - (void)te_arrowTapped:(UIButton *)sender {
-    double step = TEOverlayPositionStepPref();
+    double step = TEOverlayPositionStepPrefForKind(_kind);
     switch (sender.tag) {
         case 201: TEPrefsChangePosition(_kind, -step, 0.0); break;
         case 202: TEPrefsChangePosition(_kind, step, 0.0); break;
@@ -3170,8 +3185,8 @@ static NSString *TEPrefsPositionTitleForKind(TEStatusOverlayKind kind) {
     TEPrefsGetKindPrefKeys(_kind, &fontKey, &weightKey, &legacyBoldKey, &title, &prefixKey);
     (void)title; (void)prefixKey;
     switch (sender.tag) {
-        case 301: TEPrefsChangeMoveStep(-1.0); break;
-        case 302: TEPrefsChangeMoveStep(1.0); break;
+        case 301: TEPrefsChangeMoveStep(_kind, -1.0); break;
+        case 302: TEPrefsChangeMoveStep(_kind, 1.0); break;
         case 303: TEPrefsChangeFontSize(fontKey, -1.0); break;
         case 304: TEPrefsChangeFontSize(fontKey, 1.0); break;
         case 305: TEPrefsChangeWeight(weightKey, legacyBoldKey, -1); break;
@@ -3360,7 +3375,7 @@ static void TELayoutInlinePill(UIView *pill) {
     NSString *fontKey = nil, *weightKey = nil, *legacyBoldKey = nil, *title = nil, *prefixKey = nil;
     TEPrefsGetKindPrefKeys(_kind, &fontKey, &weightKey, &legacyBoldKey, &title, &prefixKey);
     (void)title; (void)prefixKey;
-    double step = TEOverlayPositionStepPref();
+    double step = TEOverlayPositionStepPrefForKind(_kind);
     double fontSize = TEOverlayFontSizePref(fontKey);
     int weight = TEOverlayWeightPref(weightKey, legacyBoldKey);
 
@@ -3405,10 +3420,10 @@ static void TELayoutInlinePill(UIView *pill) {
         b.frame = CGRectMake(left + i * (bw + gap), 45.0, bw, 32.0);
     }
 
-    // 第 3 行：Npt字号 −+（靠左）   N加粗 −+（靠右）
+    // 第 3 行：−+ Npt字号（紧凑靠左）   N加粗 −+（靠右）
     CGFloat labelW = 74.0, smallPillW = 64.0, pairGap = 4.0;
-    _fontValueLabel.frame = CGRectMake(left, 86.0, labelW, 28.0);
-    _fontPill.frame = CGRectMake(left + labelW + pairGap, 86.0, smallPillW, 28.0);
+    _fontPill.frame = CGRectMake(left, 86.0, smallPillW, 28.0);
+    _fontValueLabel.frame = CGRectMake(left + smallPillW + pairGap, 86.0, labelW, 28.0);
     CGFloat weightPillX = right - smallPillW;
     _weightPill.frame = CGRectMake(weightPillX, 86.0, smallPillW, 28.0);
     _weightValueLabel.frame = CGRectMake(weightPillX - pairGap - labelW, 86.0, labelW, 28.0);
@@ -3418,8 +3433,8 @@ static void TELayoutInlinePill(UIView *pill) {
     TELayoutInlinePill(_weightPill);
 }
 
-- (void)te_stepMinus:(UIButton *)sender { (void)sender; TEPrefsChangeMoveStep(-1.0); TEPostOverlayPrefsChanged(); TERefreshInlineViewsFromView(self); }
-- (void)te_stepPlus:(UIButton *)sender { (void)sender; TEPrefsChangeMoveStep(1.0); TEPostOverlayPrefsChanged(); TERefreshInlineViewsFromView(self); }
+- (void)te_stepMinus:(UIButton *)sender { (void)sender; TEPrefsChangeMoveStep(_kind, -1.0); TEPostOverlayPrefsChanged(); TERefreshInlineViewsFromView(self); }
+- (void)te_stepPlus:(UIButton *)sender { (void)sender; TEPrefsChangeMoveStep(_kind, 1.0); TEPostOverlayPrefsChanged(); TERefreshInlineViewsFromView(self); }
 
 - (void)te_fontMinus:(UIButton *)sender {
     (void)sender;
@@ -3458,7 +3473,7 @@ static void TELayoutInlinePill(UIView *pill) {
 }
 
 - (void)te_arrowTapped:(UIButton *)sender {
-    double step = TEOverlayPositionStepPref();
+    double step = TEOverlayPositionStepPrefForKind(_kind);
     switch (sender.tag) {
         case 201: TEPrefsChangePosition(_kind, -step, 0.0); break;
         case 202: TEPrefsChangePosition(_kind, step, 0.0); break;
@@ -3796,34 +3811,34 @@ static void TEPrefsOverlayButtonAction(id self, SEL _cmd) {
     else if ([name isEqualToString:@"te_netFontPlus"]) TEPrefsChangeFontSize(kNetSpeedFontSizeKey, 1);
     else if ([name isEqualToString:@"te_netWeightMinus"]) TEPrefsChangeWeight(kNetSpeedWeightKey, kNetSpeedBoldKey, -1);
     else if ([name isEqualToString:@"te_netWeightPlus"]) TEPrefsChangeWeight(kNetSpeedWeightKey, kNetSpeedBoldKey, 1);
-    else if ([name isEqualToString:@"te_netPosLeft"]) TEPrefsChangePosition(TEStatusOverlayKindNetwork, -TEOverlayPositionStepPref(), 0);
-    else if ([name isEqualToString:@"te_netPosRight"]) TEPrefsChangePosition(TEStatusOverlayKindNetwork, TEOverlayPositionStepPref(), 0);
-    else if ([name isEqualToString:@"te_netPosUp"]) TEPrefsChangePosition(TEStatusOverlayKindNetwork, 0, -TEOverlayPositionStepPref());
-    else if ([name isEqualToString:@"te_netPosDown"]) TEPrefsChangePosition(TEStatusOverlayKindNetwork, 0, TEOverlayPositionStepPref());
+    else if ([name isEqualToString:@"te_netPosLeft"]) TEPrefsChangePosition(TEStatusOverlayKindNetwork, -TEOverlayPositionStepPrefForKind(TEStatusOverlayKindNetwork), 0);
+    else if ([name isEqualToString:@"te_netPosRight"]) TEPrefsChangePosition(TEStatusOverlayKindNetwork, TEOverlayPositionStepPrefForKind(TEStatusOverlayKindNetwork), 0);
+    else if ([name isEqualToString:@"te_netPosUp"]) TEPrefsChangePosition(TEStatusOverlayKindNetwork, 0, -TEOverlayPositionStepPrefForKind(TEStatusOverlayKindNetwork));
+    else if ([name isEqualToString:@"te_netPosDown"]) TEPrefsChangePosition(TEStatusOverlayKindNetwork, 0, TEOverlayPositionStepPrefForKind(TEStatusOverlayKindNetwork));
     else if ([name isEqualToString:@"te_battFontMinus"]) TEPrefsChangeFontSize(kBatteryInfoFontSizeKey, -1);
     else if ([name isEqualToString:@"te_battFontPlus"]) TEPrefsChangeFontSize(kBatteryInfoFontSizeKey, 1);
     else if ([name isEqualToString:@"te_battWeightMinus"]) TEPrefsChangeWeight(kBatteryInfoWeightKey, kBatteryInfoBoldKey, -1);
     else if ([name isEqualToString:@"te_battWeightPlus"]) TEPrefsChangeWeight(kBatteryInfoWeightKey, kBatteryInfoBoldKey, 1);
-    else if ([name isEqualToString:@"te_battPosLeft"]) TEPrefsChangePosition(TEStatusOverlayKindBattery, -TEOverlayPositionStepPref(), 0);
-    else if ([name isEqualToString:@"te_battPosRight"]) TEPrefsChangePosition(TEStatusOverlayKindBattery, TEOverlayPositionStepPref(), 0);
-    else if ([name isEqualToString:@"te_battPosUp"]) TEPrefsChangePosition(TEStatusOverlayKindBattery, 0, -TEOverlayPositionStepPref());
-    else if ([name isEqualToString:@"te_battPosDown"]) TEPrefsChangePosition(TEStatusOverlayKindBattery, 0, TEOverlayPositionStepPref());
+    else if ([name isEqualToString:@"te_battPosLeft"]) TEPrefsChangePosition(TEStatusOverlayKindBattery, -TEOverlayPositionStepPrefForKind(TEStatusOverlayKindBattery), 0);
+    else if ([name isEqualToString:@"te_battPosRight"]) TEPrefsChangePosition(TEStatusOverlayKindBattery, TEOverlayPositionStepPrefForKind(TEStatusOverlayKindBattery), 0);
+    else if ([name isEqualToString:@"te_battPosUp"]) TEPrefsChangePosition(TEStatusOverlayKindBattery, 0, -TEOverlayPositionStepPrefForKind(TEStatusOverlayKindBattery));
+    else if ([name isEqualToString:@"te_battPosDown"]) TEPrefsChangePosition(TEStatusOverlayKindBattery, 0, TEOverlayPositionStepPrefForKind(TEStatusOverlayKindBattery));
     else if ([name isEqualToString:@"te_chargeFontMinus"]) TEPrefsChangeFontSize(kChargePowerFontSizeKey, -1);
     else if ([name isEqualToString:@"te_chargeFontPlus"]) TEPrefsChangeFontSize(kChargePowerFontSizeKey, 1);
     else if ([name isEqualToString:@"te_chargeWeightMinus"]) TEPrefsChangeWeight(kChargePowerWeightKey, kChargePowerBoldKey, -1);
     else if ([name isEqualToString:@"te_chargeWeightPlus"]) TEPrefsChangeWeight(kChargePowerWeightKey, kChargePowerBoldKey, 1);
-    else if ([name isEqualToString:@"te_chargePosLeft"]) TEPrefsChangePosition(TEStatusOverlayKindCharge, -TEOverlayPositionStepPref(), 0);
-    else if ([name isEqualToString:@"te_chargePosRight"]) TEPrefsChangePosition(TEStatusOverlayKindCharge, TEOverlayPositionStepPref(), 0);
-    else if ([name isEqualToString:@"te_chargePosUp"]) TEPrefsChangePosition(TEStatusOverlayKindCharge, 0, -TEOverlayPositionStepPref());
-    else if ([name isEqualToString:@"te_chargePosDown"]) TEPrefsChangePosition(TEStatusOverlayKindCharge, 0, TEOverlayPositionStepPref());
+    else if ([name isEqualToString:@"te_chargePosLeft"]) TEPrefsChangePosition(TEStatusOverlayKindCharge, -TEOverlayPositionStepPrefForKind(TEStatusOverlayKindCharge), 0);
+    else if ([name isEqualToString:@"te_chargePosRight"]) TEPrefsChangePosition(TEStatusOverlayKindCharge, TEOverlayPositionStepPrefForKind(TEStatusOverlayKindCharge), 0);
+    else if ([name isEqualToString:@"te_chargePosUp"]) TEPrefsChangePosition(TEStatusOverlayKindCharge, 0, -TEOverlayPositionStepPrefForKind(TEStatusOverlayKindCharge));
+    else if ([name isEqualToString:@"te_chargePosDown"]) TEPrefsChangePosition(TEStatusOverlayKindCharge, 0, TEOverlayPositionStepPrefForKind(TEStatusOverlayKindCharge));
     else if ([name isEqualToString:@"te_timeFontMinus"]) TEPrefsChangeFontSize(kTimeOverlayFontSizeKey, -1);
     else if ([name isEqualToString:@"te_timeFontPlus"]) TEPrefsChangeFontSize(kTimeOverlayFontSizeKey, 1);
     else if ([name isEqualToString:@"te_timeWeightMinus"]) TEPrefsChangeWeight(kTimeOverlayWeightKey, kTimeOverlayBoldKey, -1);
     else if ([name isEqualToString:@"te_timeWeightPlus"]) TEPrefsChangeWeight(kTimeOverlayWeightKey, kTimeOverlayBoldKey, 1);
-    else if ([name isEqualToString:@"te_timePosLeft"]) TEPrefsChangePosition(TEStatusOverlayKindTime, -TEOverlayPositionStepPref(), 0);
-    else if ([name isEqualToString:@"te_timePosRight"]) TEPrefsChangePosition(TEStatusOverlayKindTime, TEOverlayPositionStepPref(), 0);
-    else if ([name isEqualToString:@"te_timePosUp"]) TEPrefsChangePosition(TEStatusOverlayKindTime, 0, -TEOverlayPositionStepPref());
-    else if ([name isEqualToString:@"te_timePosDown"]) TEPrefsChangePosition(TEStatusOverlayKindTime, 0, TEOverlayPositionStepPref());
+    else if ([name isEqualToString:@"te_timePosLeft"]) TEPrefsChangePosition(TEStatusOverlayKindTime, -TEOverlayPositionStepPrefForKind(TEStatusOverlayKindTime), 0);
+    else if ([name isEqualToString:@"te_timePosRight"]) TEPrefsChangePosition(TEStatusOverlayKindTime, TEOverlayPositionStepPrefForKind(TEStatusOverlayKindTime), 0);
+    else if ([name isEqualToString:@"te_timePosUp"]) TEPrefsChangePosition(TEStatusOverlayKindTime, 0, -TEOverlayPositionStepPrefForKind(TEStatusOverlayKindTime));
+    else if ([name isEqualToString:@"te_timePosDown"]) TEPrefsChangePosition(TEStatusOverlayKindTime, 0, TEOverlayPositionStepPrefForKind(TEStatusOverlayKindTime));
     else if ([name isEqualToString:@"te_netPrefixEdit"]) {
         TEPrefsPresentPrefixEditor(controller, kNetPrefixKey, @"修改网速前缀标识",
                                    @"↑,↓");
