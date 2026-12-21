@@ -3548,9 +3548,6 @@ static CGFloat TESystemStatusBarPresentationAlpha(UIView *fg) {
         p = p.superview;
         n++;
     }
-    if (p == win) {
-        a *= TELayerPresentationOpacity(win);
-    }
     return MIN(MAX(a, 0.0), 1.0);
 }
 
@@ -4097,14 +4094,16 @@ static void TECheckStatusBarChange(void) {
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     int hostCount = 0;
     CGFloat vis = 0.0;
+    BOOL fadingOut = NO;
     for (int i = 0; i < kTEOverlayHostMax; i++) {
         UIView *fg = gTEOverlayHosts[i].fg;
         if (!fg) continue;
         hostCount++;
         CGFloat a = TESystemStatusBarPresentationAlpha(fg);
         if (a > vis) vis = a;
+        if (a > 0.01 && a < 0.98) fadingOut = YES;
     }
-    if (vis <= 0.01 && hostCount < 3 && now - sLastEnsureScan > 0.15) {
+    if (hostCount < 3 && (vis <= 0.01 || fadingOut) && now - sLastEnsureScan > 0.15) {
         sLastEnsureScan = now;
         TEEnsureStatusBarOverlayHosts();
     }
