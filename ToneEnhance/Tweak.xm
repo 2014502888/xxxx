@@ -5326,8 +5326,11 @@ static UIView *TEFindVisibleStatusBarModernInView(UIView *v, NSInteger depth) {
     if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) {
         UIWindow *win = v.window;
         if (!win) return nil;
+        // v2.7.13 TEST: 用 layer.hidden / layer.opacity 判断可见性；UIStatusBar_Modern 的 alpha
+        // 在 App 前台时可能返回 0（实际图层仍在渲染），不再用 view.alpha 过滤。
         for (UIView *cur = v; cur && cur != win; cur = cur.superview) {
-            if (cur.hidden || cur.alpha <= 0.01) return nil;
+            CALayer *ly = cur.layer;
+            if (cur.hidden || ly.hidden || ly.opacity <= 0.01) return nil;
         }
         CGRect r = [v convertRect:v.bounds toView:nil];
         CGSize screen = TEOverlayScreenSize();
