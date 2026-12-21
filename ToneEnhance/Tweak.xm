@@ -3141,29 +3141,92 @@ static BOOL TEStatusBarTimeViewLooksValid(UIView *v) {
     return NO;
 }
 
+static id TESBStatusBarManagerInstance(void) {
+    Class cls = NSClassFromString(@"SBStatusBarManager");
+    if (!cls) return nil;
+    NSArray *sels = @[@"sharedInstance", @"sharedManager", @"defaultManager", @"mainManager"];
+    for (NSString *sn in sels) {
+        SEL sel = NSSelectorFromString(sn);
+        if ([cls respondsToSelector:sel]) {
+            return ((id (*)(id, SEL))objc_msgSend)(cls, sel);
+        }
+    }
+    return nil;
+}
+
+static void TEAppendObjectDetail(NSMutableString *out, id obj, NSString *label) {
+    if (!out) return;
+    [out appendFormat:@"\n  %@=%@ cls=%@\n", label, obj, obj ? NSStringFromClass([obj class]) : @"nil"];
+    Class c = obj ? [obj class] : Nil;
+    if (!c) return;
+    unsigned int n = 0;
+    Method *ms = class_copyMethodList(c, &n);
+    NSMutableArray *msn = [NSMutableArray array];
+    for (unsigned int i = 0; i < n && i < 60; i++) {
+        NSString *sn = NSStringFromSelector(method_getName(ms[i]));
+        if ([sn rangeOfString:@"style" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [sn rangeOfString:@"color" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [sn rangeOfString:@"hidden" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [sn rangeOfString:@"alpha" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [sn rangeOfString:@"request" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [sn rangeOfString:@"setting" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [sn rangeOfString:@"style" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            [msn addObject:sn];
+        }
+    }
+    if (ms) free(ms);
+    [out appendFormat:@"    M: %@\n", [msn componentsJoinedByString:@", "]];
+    objc_property_t *ps = class_copyPropertyList(c, &n);
+    NSMutableArray *pns = [NSMutableArray array];
+    for (unsigned int i = 0; i < n && i < 60; i++) {
+        const char *pn = property_getName(ps[i]);
+        if (pn) [pns addObject:[NSString stringWithUTF8String:pn]];
+    }
+    if (ps) free(ps);
+    [out appendFormat:@"    P: %@\n", [pns componentsJoinedByString:@", "]];
+    Ivar *ivs = class_copyIvarList(c, &n);
+    NSMutableArray *ins = [NSMutableArray array];
+    for (unsigned int i = 0; i < n && i < 60; i++) {
+        const char *inm = ivar_getName(ivs[i]);
+        if (inm) [ins addObject:[NSString stringWithUTF8String:inm]];
+    }
+    if (ivs) free(ivs);
+    [out appendFormat:@"    I: %@\n", [ins componentsJoinedByString:@", "]];
+}
+
+static void TEAppendSBStatusBarProbe(NSMutableString *out) {
+    Class cls = NSClassFromString(@"SBStatusBarManager");
+    [out appendFormat:@"SBStatusBarManager cls=%p\n", cls];
+    if (!cls) return;
+    unsigned int n = 0;
+    Method *cms = class_copyMethodList(object_getClass(cls), &n);
+    NSMutableArray *cmn = [NSMutableArray array];
+    for (unsigned int i = 0; i < n && i < 80; i++) cmn[cmn.count] = NSStringFromSelector(method_getName(cms[i]));
+    if (cms) free(cms);
+    [out appendFormat:@"  CM(%lu): %@\n", (unsigned long)cmn.count, [cmn componentsJoinedByString:@", "]];
+    id mgr = TESBStatusBarManagerInstance();
+    [out appendFormat:@"  inst=%p cls=%@\n", mgr, mgr ? NSStringFromClass([mgr class]) : @"nil"];
+    if (!mgr) return;
+    SEL sel = NSSelectorFromString(@"frontmostStatusBarStyleRequest");
+    if ([mgr respondsToSelector:sel]) {
+        id req = ((id (*)(id, SEL))objc_msgSend)(mgr, sel);
+        TEAppendObjectDetail(out, req, @"frontmostStatusBarStyleRequest");
+    } else [out appendFormat:@"  frontmostStatusBarStyleRequest MISSING\n"];
+    sel = NSSelectorFromString(@"isFrontmostStatusBarHidden");
+    if ([mgr respondsToSelector:sel]) {
+        BOOL h = ((BOOL (*)(id, SEL))objc_msgSend)(mgr, sel);
+        [out appendFormat:@"  isFrontmostStatusBarHidden=%d\n", (int)h];
+    } else [out appendFormat:@"  isFrontmostStatusBarHidden MISSING\n"];
+    sel = NSSelectorFromString(@"leadingStatusBarStyleRequest");
+    if ([mgr respondsToSelector:sel]) TEAppendObjectDetail(out, ((id (*)(id, SEL))objc_msgSend)(mgr, sel), @"leadingRequest");
+    sel = NSSelectorFromString(@"trailingStatusBarStyleRequest");
+    if ([mgr respondsToSelector:sel]) TEAppendObjectDetail(out, ((id (*)(id, SEL))objc_msgSend)(mgr, sel), @"trailingRequest");
+}
+
 static void TEDumpRuntimeInfo(void) {
     NSMutableString *out = [NSMutableString string];
-    int total = objc_getClassList(NULL, 0);
-    if (total > 0) {
-        Class *all = (Class *)malloc(sizeof(Class) * (size_t)total);
-        int got = objc_getClassList(all, total);
-        NSMutableArray *hit = [NSMutableArray array];
-        for (int i = 0; i < got; i++) {
-            const char *nm = class_getName(all[i]);
-            if (!nm) continue;
-            NSString *s = [NSString stringWithUTF8String:nm];
-            if ([s rangeOfString:@"StatusBar"].location != NSNotFound ||
-                [s rangeOfString:@"SceneStatus"].location != NSNotFound ||
-                [s rangeOfString:@"AppStatus"].location != NSNotFound) {
-                [hit addObject:s];
-            }
-        }
-        free(all);
-        [out appendFormat:@"CLASSES(%lu): %@\n\n", (unsigned long)hit.count, [hit componentsJoinedByString:@", "]];
-    }
-    NSArray *names = @[@"SBSceneStatusBarManager", @"SBWindowScene", @"SBSceneManager", @"SBSceneHandle",
-                       @"SBApplication", @"SBWorkspace", @"SBStatusBarStateAggregator", @"SBStatusBarManager",
-                       @"UIWindowScene", @"UIStatusBarManager", @"SBApplicationController", @"SBAppStatusBarSettings"];
+    TEAppendSBStatusBarProbe(out);
+    NSArray *names = @[@"SBWindowScene", @"SBStatusBarManager", @"SBAppStatusBarSettings", @"SBSceneStatusBarManager", @"UIStatusBarManager"];
     for (NSString *nm in names) {
         Class cls = NSClassFromString(nm);
         if (!cls) { [out appendFormat:@"\n## %@ MISSING\n", nm]; continue; }
@@ -3173,16 +3236,7 @@ static void TEDumpRuntimeInfo(void) {
         NSMutableArray *selNames = [NSMutableArray array];
         for (unsigned int i = 0; i < n; i++) {
             NSString *sn = NSStringFromSelector(method_getName(ms[i]));
-            if ([sn rangeOfString:@"status" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [sn rangeOfString:@"style" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [sn rangeOfString:@"hidden" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [sn rangeOfString:@"front" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [sn rangeOfString:@"foreground" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [sn rangeOfString:@"active" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [sn rangeOfString:@"scene" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [sn rangeOfString:@"workspace" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-                [selNames addObject:sn];
-            }
+            [selNames addObject:sn];
         }
         if (ms) free(ms);
         [out appendFormat:@"  M(%lu): %@\n", (unsigned long)selNames.count, [selNames componentsJoinedByString:@", "]];
@@ -3194,19 +3248,12 @@ static void TEDumpRuntimeInfo(void) {
         }
         if (ps) free(ps);
         [out appendFormat:@"  P: %@\n", [pNames componentsJoinedByString:@", "]];
-        Ivar *ivs = class_copyIvarList(cls, &n);
-        NSMutableArray *iNames = [NSMutableArray array];
-        for (unsigned int i = 0; i < n; i++) {
-            const char *inm = ivar_getName(ivs[i]);
-            if (inm) [iNames addObject:[NSString stringWithUTF8String:inm]];
-        }
-        if (ivs) free(ivs);
-        [out appendFormat:@"  I: %@\n", [iNames componentsJoinedByString:@", "]];
     }
-    if (out.length > 28000) out = (NSMutableString *)[out substringToIndex:28000];
+    if (out.length > 26000) out = (NSMutableString *)[out substringToIndex:26000];
     CFPreferencesSetAppValue(CFSTR("__teRuntime"), (__bridge CFStringRef)out, (__bridge CFStringRef)kTEPrefsDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
 }
+
 static void TEWriteDiagState(const char *branch) {
     NSMutableString *s = [NSMutableString string];
     UIView *tv = gTEStatusBarTimeView;
@@ -3214,6 +3261,7 @@ static void TEWriteDiagState(const char *branch) {
      tv ? (NSStringFromClass([tv class]) ?: @"?") : @"nil",
      tv.window ? (NSStringFromClass([tv.window class]) ?: @"?") : @"nil",
      gTEStatusBarTimeWindowLevel, gTEStatusBarTimeTextColor];
+    TEAppendSBStatusBarProbe(s);
     for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
         if (![sc isKindOfClass:[UIWindowScene class]]) continue;
         UIStatusBarManager *mgr = [(UIWindowScene *)sc statusBarManager];
