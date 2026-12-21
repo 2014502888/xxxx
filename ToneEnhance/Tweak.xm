@@ -5394,7 +5394,7 @@ static UIView *TEFindStatusBarHostView(void) {
         }
     }
     if (statusWin) {
-        UIView *modern = TEFindStatusBarModernLoose(statusWin, 0);
+        UIView *modern = TEFindVisibleStatusBarModernInView(statusWin, 0);
         if (modern) return TEOverlayHostFromStatusBarModern(modern);
     }
     if (sceneWin) {
@@ -5406,6 +5406,22 @@ static UIView *TEFindStatusBarHostView(void) {
 
 static void TEAttachOverlayContentToStatusBarHost(void) {
     if (!gTEOverlayContentView) return;
+    // v2.7.17 TEST: 强制把 SceneLayout 窗口取消 hidden，验证它是否本应渲染
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        NSString *wc = NSStringFromClass([w class]) ?: @"";
+        if ([wc rangeOfString:@"SceneLayout"].location == NSNotFound) continue;
+        if (w.hidden || w.layer.hidden) {
+            w.hidden = NO;
+            w.layer.hidden = NO;
+            static CFAbsoluteTime sLastUnhideLog = 0.0;
+            CFAbsoluteTime un = CFAbsoluteTimeGetCurrent();
+            if (un - sLastUnhideLog > 2.0) {
+                sLastUnhideLog = un;
+                TEDiagLog(@"UNHIDE %@ -> h=%d lh=%d a=%.2f frame=%@",
+                          wc, w.hidden ? 1 : 0, w.layer.hidden ? 1 : 0, w.alpha, NSStringFromCGRect(w.frame));
+            }
+        }
+    }
     UIView *host = TEFindStatusBarHostView();
     static UIView *sLastLoggedHost = nil;
     if (host != sLastLoggedHost) {
