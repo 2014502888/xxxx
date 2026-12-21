@@ -3417,6 +3417,8 @@ static void TEPrefsRefreshOverlaySettingsUI(id controller) {
 
 static UIWindow *gTEFloatingOverlayWindow = nil;
 static UIViewController *gTEFloatingOverlayRootVC = nil;
+static UIView *gTEOverlayContentView = nil;
+static UIView *gTEStatusBarHostView = nil;
 static UILabel *gTENetOverlayLabel = nil;
 static UILabel *gTEBatteryOverlayLabel = nil;
 static UILabel *gTEChargeOverlayLabel = nil;
@@ -3503,6 +3505,14 @@ static NSArray<UIWindow *> *TEAllWindowsIncludingScenes(void) {
         }
     }
     return result;
+}
+
+static BOOL TEViewIsInsideOverlayContent(UIView *v) {
+    if (!v || !gTEOverlayContentView) return NO;
+    for (UIView *cur = v; cur; cur = cur.superview) {
+        if (cur == gTEOverlayContentView) return YES;
+    }
+    return NO;
 }
 
 static id TEViewTextValue(UIView *v) {
@@ -3610,7 +3620,7 @@ typedef struct {
 } TEStatusBarTimeCandidate;
 
 static void TEConsiderStatusBarTimeCandidate(UIView *v, TEStatusBarTimeCandidate *best) {
-    if (!v || !best) return;
+    if (!v || !best || TEViewIsInsideOverlayContent(v)) return;
     id textObj = TEViewTextValue(v);
     if (![textObj isKindOfClass:[NSString class]]) return;
     NSString *text = (NSString *)textObj;
@@ -3649,6 +3659,7 @@ static void TEScanStatusBarTimeViews(UIView *v, BOOL inStatusBarContext,
                                      NSInteger depth, NSInteger *budget,
                                      TEStatusBarTimeCandidate *best) {
     if (!v || depth > 20 || !budget || *budget <= 0) return;
+    if (v == gTEOverlayContentView) return;
     (*budget)--;
     NSString *cls = NSStringFromClass([v class]) ?: @"";
     BOOL context = inStatusBarContext || ([cls rangeOfString:@"StatusBar"].location != NSNotFound);
@@ -4303,6 +4314,7 @@ static CGSize TENativeClockOriginalShadowOffset(UIView *v) {
 
 static void TEScanClockViewsForHiding(UIView *v, NSInteger depth, NSInteger *budget) {
     if (!v || depth > 24 || !budget || *budget <= 0) return;
+    if (v == gTEOverlayContentView) return;
     (*budget)--;
     NSString *cls = NSStringFromClass([v class]) ?: @"";
     if ([cls rangeOfString:@"StatusBarString"].location != NSNotFound ||
@@ -4437,6 +4449,60 @@ static void TEApplyOverlayLabelStyle(UILabel *label, UIColor *color, UIColor *sh
     }
 }
 
+static UIView *TEResolveStatusBarHostView(void) {
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        if (![w isKindOfClass:[UIWindow class]]) continue;
+        if (w == gTEFloatingOverlayWindow) continue;
+        NSString *wcls = NSStringFromClass([w class]) ?: @"";
+        if ([wcls rangeOfString:@"StatusBarWindow"].location == NSNotFound) continue;
+        if (w.windowLevel < UIWindowLevelStatusBar - 5.0) continue;
+        UIView *modern = nil;
+        UIView *otherStatusBar = nil;
+        for (UIView *sub in w.subviews) {
+            NSString *scls = NSStringFromClass([sub class]) ?: @"";
+            if ([scls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) {
+                modern = sub;
+                break;
+            }
+            if ([scls rangeOfString:@"UIStatusBar"].location != NSNotFound && !otherStatusBar) {
+                otherStatusBar = sub;
+            }
+        }
+        if (modern) return modern;
+        if (otherStatusBar) return otherStatusBar;
+    }
+    return nil;
+}
+
+static void TEAttachOverlayContentToFallbackWindow(void) {
+    if (!gTEOverlayContentView || !gTEFloatingOverlayRootVC) return;
+    UIView *root = gTEFloatingOverlayRootVC.view;
+    if (!root) return;
+    if (gTEOverlayContentView.superview != root) {
+        [gTEOverlayContentView removeFromSuperview];
+        gTEOverlayContentView.frame = root.bounds;
+        gTEOverlayContentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [root addSubview:gTEOverlayContentView];
+    }
+}
+
+static void TEAttachOverlayContentToStatusBarHost(UIView *host) {
+    if (!gTEOverlayContentView || !host) return;
+    if (gTEStatusBarHostView != host) {
+        [host retain];
+        [gTEStatusBarHostView release];
+        gTEStatusBarHostView = host;
+    }
+    if (gTEOverlayContentView.superview != host) {
+        [gTEOverlayContentView removeFromSuperview];
+        CGSize screen = TEOverlayScreenSize();
+        gTEOverlayContentView.frame = CGRectMake(0.0, 0.0, screen.width, screen.height);
+        gTEOverlayContentView.autoresizingMask = UIViewAutoresizingNone;
+        [host addSubview:gTEOverlayContentView];
+    }
+    if (host.clipsToBounds) host.clipsToBounds = NO;
+}
+
 static void TEEnsureFloatingOverlayWindow(void) {
     UIWindowScene *scene = gTEStatusBarTimeWindowScene ?: TEActiveOverlayWindowScene();
     if (!scene) return;
@@ -4449,6 +4515,9 @@ static void TEEnsureFloatingOverlayWindow(void) {
         if (!CGRectEqualToRect(gTEFloatingOverlayWindow.frame, screenRect)) {
             gTEFloatingOverlayWindow.frame = screenRect;
             gTEFloatingOverlayRootVC.view.frame = gTEFloatingOverlayWindow.bounds;
+            if (gTEOverlayContentView.superview == gTEFloatingOverlayRootVC.view) {
+                gTEOverlayContentView.frame = gTEFloatingOverlayRootVC.view.bounds;
+            }
         }
         return;
     }
@@ -4472,12 +4541,18 @@ static void TEEnsureFloatingOverlayWindow(void) {
     gTEFloatingOverlayWindow = [window retain];
     gTEFloatingOverlayRootVC = vc; // 由 window/rootViewController 持有
 
+    gTEOverlayContentView = [[UIView alloc] initWithFrame:screenRect];
+    gTEOverlayContentView.backgroundColor = [UIColor clearColor];
+    gTEOverlayContentView.clipsToBounds = NO;
+    gTEOverlayContentView.userInteractionEnabled = NO;
+    gTEOverlayContentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
     gTENetOverlayLabel = TENewFloatingOverlayLabel();
     gTEBatteryOverlayLabel = TENewFloatingOverlayLabel();
     gTEChargeOverlayLabel = TENewFloatingOverlayLabel();
-    [vc.view addSubview:gTENetOverlayLabel];
-    [vc.view addSubview:gTEBatteryOverlayLabel];
-    [vc.view addSubview:gTEChargeOverlayLabel];
+    [gTEOverlayContentView addSubview:gTENetOverlayLabel];
+    [gTEOverlayContentView addSubview:gTEBatteryOverlayLabel];
+    [gTEOverlayContentView addSubview:gTEChargeOverlayLabel];
 
     gTETimeOverlayContainer = [[UIView alloc] initWithFrame:CGRectZero];
     gTETimeOverlayContainer.backgroundColor = [UIColor clearColor];
@@ -4496,8 +4571,9 @@ static void TEEnsureFloatingOverlayWindow(void) {
     [gTETimeOverlayContainer addSubview:gTETimeBigLabel];
     [gTETimeOverlayContainer addSubview:gTETimeWeekLabel];
     [gTETimeOverlayContainer addSubview:gTETimeDateLabel];
-    [vc.view addSubview:gTETimeOverlayContainer];
+    [gTEOverlayContentView addSubview:gTETimeOverlayContainer];
 
+    [vc.view addSubview:gTEOverlayContentView];
     [window release];
     [vc release];
 }
@@ -4686,8 +4762,6 @@ static void TERefreshOverlayVisibilityAndStyle(void) {
 
     BOOL cover = gTECurrentCover;
     BOOL cc = TEControlCenterPresented();
-    BOOL sysVisible = cover ? YES : gTEStatusBarTimeVisible;
-    if (cc) sysVisible = NO;
 
     BOOL timeAllowed = gTETimeFeatureEnabled && (!cover || gTETimeShowLockCached);
     BOOL netAllowed = gTENetFeatureEnabled && (!cover || gTENetShowLockCached) &&
@@ -4715,8 +4789,47 @@ static void TERefreshOverlayVisibilityAndStyle(void) {
     if (gTEChargeOverlayLabel) gTEChargeOverlayLabel.hidden = !chgAllowed;
     if (gTETimeOverlayContainer) gTETimeOverlayContainer.hidden = !timeAllowed;
 
-    BOOL showAny = sysVisible && (timeAllowed || netAllowed || batAllowed || chgAllowed);
-    if (showAny) {
+    BOOL showAny = (timeAllowed || netAllowed || batAllowed || chgAllowed);
+
+    if (cover) {
+        // 锁屏 / 通知中心：系统状态栏本身隐藏，沿用独立悬浮窗按锁屏开关显示白色样式
+        TEAttachOverlayContentToFallbackWindow();
+        BOOL showCover = showAny && !cc;
+        if (gTEOverlayContentView) gTEOverlayContentView.hidden = !showCover;
+        if (showCover) {
+            if (gTEFloatingOverlayWindow.alpha < 0.99) gTEFloatingOverlayWindow.alpha = 1.0;
+            if (gTEFloatingOverlayWindow.hidden) gTEFloatingOverlayWindow.hidden = NO;
+        } else {
+            if (!gTEFloatingOverlayWindow.hidden) gTEFloatingOverlayWindow.hidden = YES;
+            if (gTEFloatingOverlayWindow.alpha != 0.0) gTEFloatingOverlayWindow.alpha = 0.0;
+        }
+        return;
+    }
+
+    // 桌面 / App 内：优先挂进系统状态栏外层容器（与电池/Wi‑Fi 同层同显隐），位置仍锁死在屏幕坐标
+    UIView *host = gTEStatusBarHostView;
+    if (host && host.window == nil) {
+        [gTEStatusBarHostView release];
+        gTEStatusBarHostView = nil;
+        host = nil;
+    }
+    if (!host) host = TEResolveStatusBarHostView();
+
+    if (host) {
+        TEAttachOverlayContentToStatusBarHost(host);
+        if (!gTEFloatingOverlayWindow.hidden) gTEFloatingOverlayWindow.hidden = YES;
+        if (gTEFloatingOverlayWindow.alpha != 0.0) gTEFloatingOverlayWindow.alpha = 0.0;
+        if (gTEOverlayContentView) gTEOverlayContentView.hidden = (!showAny || cc);
+        return;
+    }
+
+    // 兜底：找不到系统状态栏宿主时，沿用原轮询悬浮窗逻辑
+    TEAttachOverlayContentToFallbackWindow();
+    BOOL sysVisible = gTEStatusBarTimeVisible;
+    if (cc) sysVisible = NO;
+    BOOL showFallback = sysVisible && showAny;
+    if (gTEOverlayContentView) gTEOverlayContentView.hidden = !showFallback;
+    if (showFallback) {
         if (gTEFloatingOverlayWindow.alpha < 0.99) gTEFloatingOverlayWindow.alpha = 1.0;
         if (gTEFloatingOverlayWindow.hidden) gTEFloatingOverlayWindow.hidden = NO;
     } else {
@@ -4795,7 +4908,7 @@ static void TEStartStatusOverlayServices(void) {
         TEOverlayTick();
     });
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         TEEnsureFloatingOverlayWindow();
         TEUpdateStatusBarTimeState();
@@ -4812,6 +4925,15 @@ static void TEStartStatusOverlayServices(void) {
         });
         dispatch_resume(gTEStatusCheckTimer);
         TECheckStatusBarChange();
+    });
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        TEOverlayTick();
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        TEOverlayTick();
     });
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
@@ -4846,68 +4968,6 @@ static void TERegisterRespringListener(void) {
     });
 }
 
-static void TEDebugDumpViewTree(UIView *v, UIWindow *win, int depth, NSInteger *budget, int *lines) {
-    if (!v || depth > 5 || !budget || *budget <= 0 || !lines || *lines > 180) return;
-    (*budget)--;
-    (*lines)++;
-    CGRect r = CGRectZero;
-    @try { r = [v convertRect:v.bounds toView:win]; } @catch (__unused NSException *e) {}
-    NSString *txt = @"";
-    id t = TEViewTextValue(v);
-    if ([t isKindOfClass:[NSString class]]) {
-        NSString *s = [(NSString *)t stringByReplacingOccurrencesOfString:@"\n" withString:@"\\n"];
-        if (s.length > 24) s = [s substringToIndex:24];
-        txt = [NSString stringWithFormat:@" text='%@'", s];
-    }
-    NSLog(@"[TEDBG] %@cls=%@ f=(%.1f,%.1f %.1fx%.1f) h=%d a=%.2f clip=%d lvl=%.0f%@",
-          depth == 0 ? @"  " : (depth == 1 ? @"    " : (depth == 2 ? @"      " : @"        ")),
-          NSStringFromClass([v class]) ?: @"?",
-          r.origin.x, r.origin.y, r.size.width, r.size.height,
-          (int)v.hidden, (double)v.alpha, (int)v.clipsToBounds, (double)v.window.windowLevel, txt);
-    for (UIView *sub in v.subviews) {
-        if (*budget <= 0 || *lines > 180) break;
-        TEDebugDumpViewTree(sub, win, depth + 1, budget, lines);
-    }
-}
-
-static void TEDebugDumpStatusBars(NSString *tag) {
-    NSLog(@"[TEDBG] ==== %@ ====", tag);
-    NSArray<UIWindow *> *wins = TEAllWindowsIncludingScenes();
-    for (UIWindow *w in wins) {
-        if (!w || ![w isKindOfClass:[UIWindow class]]) continue;
-        NSLog(@"[TEDBG] WIN cls=%@ lvl=%.0f f=(%.0f,%.0f %.0fx%.0f) h=%d a=%.3f root=%@ scene=%@",
-              NSStringFromClass([w class]) ?: @"?",
-              (double)w.windowLevel, w.frame.origin.x, w.frame.origin.y, w.frame.size.width, w.frame.size.height,
-              (int)w.hidden, (double)w.alpha, NSStringFromClass([w.rootViewController class]) ?: @"nil",
-              NSStringFromClass([w.windowScene class]) ?: @"nil");
-    }
-    for (UIWindow *w in wins) {
-        if (!w || ![w isKindOfClass:[UIWindow class]]) continue;
-        NSString *cls = NSStringFromClass([w class]) ?: @"";
-        if ([cls rangeOfString:@"StatusBar"].location != NSNotFound ||
-            [cls rangeOfString:@"SceneLayout"].location != NSNotFound ||
-            [cls rangeOfString:@"CoverSheet"].location != NSNotFound ||
-            w.windowLevel >= UIWindowLevelStatusBar - 1.0) {
-            NSLog(@"[TEDBG] --- TREE %@ lvl=%.0f ---", cls, (double)w.windowLevel);
-            NSInteger budget = 120;
-            int lines = 0;
-            TEDebugDumpViewTree(w, w, 0, &budget, &lines);
-        }
-    }
-}
-
-static void TEInstallDebugDumpSchedule(void) {
-    static BOOL sDone = NO;
-    if (sDone) return;
-    sDone = YES;
-    for (int i = 0; i < 12; i++) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((1.2 + i * 2.0) * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            TEDebugDumpStatusBars([NSString stringWithFormat:@"auto%d", i]);
-        });
-    }
-}
-
 %ctor {
     @autoreleasepool {
         NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
@@ -4921,7 +4981,6 @@ static void TEInstallDebugDumpSchedule(void) {
             TEInstallSpringBoardFeatureHooks();
             TEInstallStatusOverlayHooks();
             TEStartStatusOverlayServices();
-            TEInstallDebugDumpSchedule();
 
             // 部分框架类加载略晚，补扫（已 hook 的会跳过）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
