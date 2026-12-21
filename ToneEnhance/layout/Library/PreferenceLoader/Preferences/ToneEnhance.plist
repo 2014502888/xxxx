@@ -19,7 +19,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>截图时关闭相机音效、闪屏和左下角预览，只保留震动提示。震动强度以 5 档（最强单次震动）为最轻，6~10 档每档多叠加一次强震，默认 7 档；以上功能修改后建议注销 SpringBoard 生效。</string>
+			<string>截图时关闭相机音效、闪屏和左下角预览，只保留震动提示。改动立即生效，无需注销 SpringBoard。</string>
 			<key>label</key>
 			<string>截图</string>
 		</dict>
@@ -139,7 +139,7 @@
 			<key>key</key>
 			<string>hideSettingsAppList</string>
 			<key>label</key>
-			<string>设置 App 底部 App 列表折叠为“应用设置”</string>
+			<string>设置页底部App列表折叠为 “应用设置”</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -151,7 +151,7 @@
 			<key>key</key>
 			<string>hideSettingsSeparators</string>
 			<key>label</key>
-			<string>设置 App 隐藏列表分割线</string>
+			<string>设置页隐藏列表分割线</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -175,7 +175,7 @@
 			<key>key</key>
 			<string>ccRealToggleWiFiBT</string>
 			<key>label</key>
-			<string>控制中心 Wi‑Fi / 蓝牙同步关闭设置项</string>
+			<string>控制中心关闭 Wi‑Fi / 蓝牙</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -296,6 +296,8 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>以上功能修改后建议注销 SpringBoard 生效。</string>
 			<key>label</key>
 			<string>锁屏相机与状态栏</string>
 		</dict>
@@ -345,7 +347,7 @@
 			<key>key</key>
 			<string>hideCCSensorRecord</string>
 			<key>label</key>
-			<string>隐藏控制中心“相机 / 麦克风，最近”记录</string>
+			<string>控制中心隐藏最近相机麦克风</string>
 		</dict>
 		<dict>
 			<key>cell</key>
