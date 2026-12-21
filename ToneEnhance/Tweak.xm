@@ -4223,11 +4223,12 @@ static void TEPrefsRefreshOverlaySettingsUI(id controller) {
     if (viewLoaded) TEPrefsRescanPickCellsDelayed(controller);
 }
 
-#pragma mark - 跟随状态栏时间（可见性 / 文字颜色 / 阴影）
+#pragma mark - 状态栏内嵌显示（随原生状态栏一起隐藏/显示）
 
-static UIWindow *gTEFloatingOverlayWindow = nil;
-static UIViewController *gTEFloatingOverlayRootVC = nil;
 static UIView *gTEOverlayContentView = nil;
+static UIView *gTEOverlayHostView = nil; // 当前挂载的原生状态栏前景视图（不持有）
+static void TECreateOverlayContentIfNeeded(void);
+static void TEEnsureOverlayContentAndHost(void);
 static UILabel *gTENetOverlayLabel = nil;
 static UILabel *gTEBatteryOverlayLabel = nil;
 static UILabel *gTEChargeOverlayLabel = nil;
@@ -4255,7 +4256,6 @@ static CGSize TENativeClockOriginalShadowOffset(UIView *v);
 static void TEOverlayTick(void);
 static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics);
 static void TERefreshOverlayVisibilityAndStyle(void);
-static void TEEnsureFloatingOverlayWindow(void);
 static void TEScanNativeClockViews(void);
 static void TEApplyNativeClockHiding(BOOL hide);
 static UIWindowScene *TEActiveOverlayWindowScene(void);
@@ -4484,7 +4484,7 @@ static UIView *TEFindStatusBarTimeView(void) {
     TEStatusBarTimeCandidate best = {nil, -1.0, NO};
 
     for (UIWindow *w in wins) {
-        if (!w || w == gTEFloatingOverlayWindow) continue;
+        if (!w) continue;
         NSString *wcls = NSStringFromClass([w class]) ?: @"";
         if ([wcls rangeOfString:@"CoverSheet"].location != NSNotFound ||
             [wcls rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
@@ -4498,7 +4498,7 @@ static UIView *TEFindStatusBarTimeView(void) {
 
     NSInteger budget = 2500;
     for (UIWindow *w in wins) {
-        if (!w || w == gTEFloatingOverlayWindow) continue;
+        if (!w) continue;
         NSString *wcls = NSStringFromClass([w class]) ?: @"";
         if ([wcls rangeOfString:@"CoverSheet"].location != NSNotFound ||
             [wcls rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
@@ -4746,7 +4746,6 @@ static BOOL TEOverlayCoverSheetPresented(void) {
     CGRect screenRect = CGRectMake(0.0, 0.0, screen.width, screen.height);
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (!w || w.hidden || w.alpha <= 0.01) continue;
-        if (w == gTEFloatingOverlayWindow) continue;
         NSString *wcls = NSStringFromClass([w class]) ?: @"";
         if (![wcls containsString:@"CoverSheet"]) continue;
         CGRect frame = [w convertRect:w.bounds toWindow:nil];
@@ -4761,7 +4760,7 @@ static BOOL TEControlCenterPresented(void) {
     CGSize screen = TEOverlayScreenSize();
     CGRect screenRect = CGRectMake(0.0, 0.0, screen.width, screen.height);
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
-        if (!w || w == gTEFloatingOverlayWindow) continue;
+        if (!w) continue;
         if (w.hidden || w.alpha <= 0.01) continue;
         NSString *wcls = NSStringFromClass([w class]) ?: @"";
         if ([wcls rangeOfString:@"ControlCenter"].location == NSNotFound &&
@@ -5143,7 +5142,7 @@ static void TEScanClockViewsForHiding(UIView *v, NSInteger depth, NSInteger *bud
 
 static void TEScanNativeClockViews(void) {
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
-        if (!w || w == gTEFloatingOverlayWindow) continue;
+        if (!w) continue;
         NSString *wcls = NSStringFromClass([w class]) ?: @"";
         if ([wcls rangeOfString:@"CoverSheet"].location != NSNotFound ||
             [wcls rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
@@ -5221,7 +5220,7 @@ static void TEApplyNativeClockHiding(BOOL hide) {
     }
 }
 
-#pragma mark - 固定屏幕坐标悬浮窗（不挂进时间视图，不随过渡缩放/位移）
+#pragma mark - 状态栏内嵌容器（挂到原生 _UIStatusBarForegroundView，跟随原生显隐）
 
 static UILabel *TENewFloatingOverlayLabel(void) {
     UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -5259,55 +5258,10 @@ static void TEApplyOverlayLabelStyle(UILabel *label, UIColor *color, UIColor *sh
     }
 }
 
-static void TEAttachOverlayContentToFallbackWindow(void) {
-    if (!gTEOverlayContentView || !gTEFloatingOverlayRootVC) return;
-    UIView *root = gTEFloatingOverlayRootVC.view;
-    if (!root) return;
-    if (gTEOverlayContentView.superview != root) {
-        [gTEOverlayContentView removeFromSuperview];
-        gTEOverlayContentView.frame = root.bounds;
-        gTEOverlayContentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [root addSubview:gTEOverlayContentView];
-    }
-}
-
-static void TEEnsureFloatingOverlayWindow(void) {
-    UIWindowScene *scene = gTEStatusBarTimeWindowScene ?: TEActiveOverlayWindowScene();
-    if (!scene) return;
+static void TECreateOverlayContentIfNeeded(void) {
+    if (gTEOverlayContentView) return;
     CGSize screen = TEOverlayScreenSize();
     CGRect screenRect = CGRectMake(0.0, 0.0, screen.width, screen.height);
-
-    if (gTEFloatingOverlayWindow) {
-        if (gTEFloatingOverlayWindow.windowScene != scene) gTEFloatingOverlayWindow.windowScene = scene;
-        if (fabs(gTEFloatingOverlayWindow.windowLevel - 1100.0) > 0.5) gTEFloatingOverlayWindow.windowLevel = 1100.0;
-        if (!CGRectEqualToRect(gTEFloatingOverlayWindow.frame, screenRect)) {
-            gTEFloatingOverlayWindow.frame = screenRect;
-            gTEFloatingOverlayRootVC.view.frame = gTEFloatingOverlayWindow.bounds;
-            if (gTEOverlayContentView.superview == gTEFloatingOverlayRootVC.view) {
-                gTEOverlayContentView.frame = gTEFloatingOverlayRootVC.view.bounds;
-            }
-        }
-        return;
-    }
-
-    UIViewController *vc = [[UIViewController alloc] init];
-    vc.view.backgroundColor = [UIColor clearColor];
-    vc.view.frame = screenRect;
-    vc.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    vc.view.userInteractionEnabled = NO;
-
-    UIWindow *window = [[UIWindow alloc] initWithFrame:screenRect];
-    window.windowScene = scene;
-    window.windowLevel = 1100.0;
-    window.backgroundColor = [UIColor clearColor];
-    window.opaque = NO;
-    window.userInteractionEnabled = NO;
-    window.hidden = YES;
-    window.alpha = 0.0;
-    window.rootViewController = vc;
-
-    gTEFloatingOverlayWindow = [window retain];
-    gTEFloatingOverlayRootVC = vc; // 由 window/rootViewController 持有
 
     gTEOverlayContentView = [[UIView alloc] initWithFrame:screenRect];
     gTEOverlayContentView.backgroundColor = [UIColor clearColor];
@@ -5344,10 +5298,88 @@ static void TEEnsureFloatingOverlayWindow(void) {
     [gTETimeOverlayContainer addSubview:gTETimeDateLabel];
     [gTETimeOverlayContainer addSubview:gTETimeLunarLabel];
     [gTEOverlayContentView addSubview:gTETimeOverlayContainer];
+}
 
-    [vc.view addSubview:gTEOverlayContentView];
-    [window release];
-    [vc release];
+static UIView *TEFindForegroundViewInStatusBar(UIView *v, NSInteger depth) {
+    if (!v || depth > 8) return nil;
+    NSString *cls = NSStringFromClass([v class]) ?: @"";
+    if ([cls isEqualToString:@"_UIStatusBarForegroundView"]) return v;
+    for (UIView *sub in v.subviews) {
+        UIView *found = TEFindForegroundViewInStatusBar(sub, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static UIView *TEFindStatusBarHostView(void) {
+    // 只选主状态栏窗口（UIStatusBarWindow）；锁屏/桌面/App 都共用这一份原生状态栏。
+    // 排除 CoverSheet / ControlCenter 里的影子状态栏实例。
+    UIWindow *statusWindow = nil;
+    NSArray<UIWindow *> *wins = TEAllWindowsIncludingScenes();
+    for (UIWindow *w in wins) {
+        if (!w) continue;
+        NSString *wc = NSStringFromClass([w class]) ?: @"";
+        if ([wc rangeOfString:@"CoverSheet"].location != NSNotFound ||
+            [wc rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
+        if ([wc rangeOfString:@"StatusBarWindow"].location != NSNotFound) {
+            statusWindow = w;
+            break;
+        }
+    }
+    if (!statusWindow) {
+        for (UIWindow *w in wins) {
+            if (!w) continue;
+            NSString *wc = NSStringFromClass([w class]) ?: @"";
+            if ([wc rangeOfString:@"CoverSheet"].location != NSNotFound ||
+                [wc rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
+            if ([wc rangeOfString:@"StatusBar"].location != NSNotFound) {
+                statusWindow = w;
+                break;
+            }
+        }
+    }
+    if (!statusWindow) return nil;
+
+    UIView *sbRoot = nil;
+    for (UIView *sub in statusWindow.subviews) {
+        NSString *cls = NSStringFromClass([sub class]) ?: @"";
+        if ([cls rangeOfString:@"StatusBar"].location != NSNotFound) { sbRoot = sub; break; }
+    }
+    if (!sbRoot) sbRoot = statusWindow.subviews.firstObject;
+    if (!sbRoot) return nil;
+
+    UIView *fg = TEFindForegroundViewInStatusBar(sbRoot, 0);
+    if (fg) return fg;
+    for (UIView *sub in sbRoot.subviews) {
+        NSString *cls = NSStringFromClass([sub class]) ?: @"";
+        if ([cls rangeOfString:@"_UIStatusBar"].location != NSNotFound) return sub;
+    }
+    return sbRoot;
+}
+
+static void TEAttachOverlayContentToStatusBarHost(void) {
+    if (!gTEOverlayContentView) return;
+    UIView *host = TEFindStatusBarHostView();
+    if (!host) {
+        gTEOverlayHostView = nil;
+        return;
+    }
+    if (gTEOverlayContentView.superview != host) {
+        [gTEOverlayContentView removeFromSuperview];
+        gTEOverlayContentView.frame = CGRectMake(0.0, 0.0, host.bounds.size.width, host.bounds.size.height);
+        gTEOverlayContentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [host addSubview:gTEOverlayContentView];
+    } else {
+        CGRect want = CGRectMake(0.0, 0.0, host.bounds.size.width, host.bounds.size.height);
+        if (!CGRectEqualToRect(gTEOverlayContentView.frame, want)) gTEOverlayContentView.frame = want;
+    }
+    if (host.subviews.lastObject != gTEOverlayContentView) [host bringSubviewToFront:gTEOverlayContentView];
+    gTEOverlayHostView = host;
+}
+
+static void TEEnsureOverlayContentAndHost(void) {
+    TECreateOverlayContentIfNeeded();
+    TEAttachOverlayContentToStatusBarHost();
 }
 
 static void TEReloadOverlayFeatureFlags(void) {
@@ -5505,8 +5537,8 @@ static void TERenderTimeLabels(CGPoint origin, UIColor *color, UIColor *shadow, 
 }
 
 static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics) {
-    TEEnsureFloatingOverlayWindow();
-    if (!gTEFloatingOverlayWindow) return;
+    TEEnsureOverlayContentAndHost();
+    if (!gTEOverlayContentView) return;
 
     BOOL plugged = (metrics.charging || metrics.externalConnected);
     gTEPluggedCached = plugged;
@@ -5543,10 +5575,8 @@ static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics) {
 }
 
 static void TERefreshOverlayVisibilityAndStyle(void) {
-    if (!gTEFloatingOverlayWindow) {
-        TEEnsureFloatingOverlayWindow();
-        if (!gTEFloatingOverlayWindow) return;
-    }
+    TEEnsureOverlayContentAndHost();
+    if (!gTEOverlayContentView) return;
 
     BOOL cover = gTECurrentCover;
     BOOL cc = TEControlCenterPresented();
@@ -5580,20 +5610,12 @@ static void TERefreshOverlayVisibilityAndStyle(void) {
 
     BOOL showAny = (timeAllowed || netAllowed || batAllowed || chgAllowed);
 
-    // v2.7.3：之前非锁屏时把内容挂进系统状态栏 _UIStatusBarForegroundView，
-    // 系统状态栏刷新/切换窗口时会把内容隐藏或换掉，表现为主界面/App 内不显示、
-    // 主界面偶尔闪一下又消失。这里统一改用独立悬浮窗（level 1100，高于状态栏和普通 App 窗口），
-    // 锁屏/通知中心/主界面/App 共用同一容器，只按锁屏开关和控制中心状态控制显隐。
-    TEAttachOverlayContentToFallbackWindow();
+    // 内容容器直接挂在原生状态栏的 _UIStatusBarForegroundView 内：
+    // 系统隐藏状态栏时会把 UIStatusBar_Modern 根视图 alpha 淡到 0（App 上滑/滚动隐藏、
+    // 进入某些全屏界面等），我们的内容作为其子视图一起继承淡出/恢复，与原生时间/WiFi/电池一致。
+    // 这里只按功能开关 + 锁屏/通知中心开关控制内部内容显隐，不再用独立悬浮窗强制常显。
     BOOL showNow = showAny && !cc;
     if (gTEOverlayContentView) gTEOverlayContentView.hidden = !showNow;
-    if (showNow) {
-        if (gTEFloatingOverlayWindow.alpha < 0.99) gTEFloatingOverlayWindow.alpha = 1.0;
-        if (gTEFloatingOverlayWindow.hidden) gTEFloatingOverlayWindow.hidden = NO;
-    } else {
-        if (!gTEFloatingOverlayWindow.hidden) gTEFloatingOverlayWindow.hidden = YES;
-        if (gTEFloatingOverlayWindow.alpha != 0.0) gTEFloatingOverlayWindow.alpha = 0.0;
-    }
 }
 
 static void TECommitStatusBarSignature(void) {
@@ -5651,7 +5673,7 @@ static void TEDiagDumpStatusBarTree(NSString *tag) {
     NSArray<UIWindow *> *wins = TEAllWindowsIncludingScenes();
     TEDiagLog(@"windows=%lu", (unsigned long)wins.count);
     for (UIWindow *w in wins) {
-        if (!w || w == gTEFloatingOverlayWindow) continue;
+        if (!w) continue;
         NSString *wc = NSStringFromClass([w class]) ?: @"?";
         BOOL interesting = ([wc rangeOfString:@"StatusBar"].location != NSNotFound) ||
                            (w.windowLevel >= 900.0);
@@ -5744,7 +5766,7 @@ static void TEOverlayTick(void) {
     CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
     TEMigrateOverlayPrefsIfNeeded();
     TEReloadOverlayFeatureFlags();
-    TEEnsureFloatingOverlayWindow();
+    TEEnsureOverlayContentAndHost();
     TEUpdateStatusBarTimeState();
 
     if (gTENetFeatureEnabled) {
@@ -5847,8 +5869,8 @@ static void TEInstallStatusBarStringHooks(void) {
 }
 
 static void TEInstallStatusOverlayHooks(void) {
-    // v2.7.3：不再 hook 状态栏根视图 layoutSubviews/didMoveToWindow 去抢占 ForegroundView；
-    // 悬浮信息统一走独立悬浮窗，这里只保留原生时钟隐藏所需的 setter hook。
+    // 状态栏自定义内容以内嵌子视图挂到主状态栏 _UIStatusBarForegroundView，
+    // 由系统根视图 alpha 统一控制隐藏/恢复；这里只保留原生时钟隐藏所需的 setter hook。
     TEInstallStatusBarStringHooks();
 }
 
@@ -5868,7 +5890,7 @@ static void TEStartStatusOverlayServices(void) {
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        TEEnsureFloatingOverlayWindow();
+        TEEnsureOverlayContentAndHost();
         TEUpdateStatusBarTimeState();
         TEReloadOverlayFeatureFlags();
         if (gTEStatusCheckTimer) return;
