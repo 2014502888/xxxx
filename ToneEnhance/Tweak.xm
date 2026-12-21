@@ -3381,6 +3381,12 @@ static BOOL gTEBatteryShowLockCached = YES;
 static BOOL gTEChargeShowLockCached = YES;
 static BOOL gTEPluggedCached = NO;
 
+// 锁屏/通知中心状态栏没有可匹配的时间文本视图时，用当前可见的状态栏前景视图兜底显示白色悬浮
+static UIView *gTECoverFG = nil;
+static UILabel *gTECoverNetLabel = nil;
+static UILabel *gTECoverBatteryLabel = nil;
+static UILabel *gTECoverChargeLabel = nil;
+
 static UIWindowScene *TEActiveOverlayWindowScene(void);
 static CGSize TEOverlayScreenSize(void);
 static CGRect TEClampedOverlayFrame(CGPoint origin, CGSize size);
@@ -3389,6 +3395,7 @@ static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics);
 static void TERefreshOverlayStyleAndColor(void);
 static void TEEnsureStatusBarOverlayHosts(void);
 static void TECleanupStaleOverlayHosts(void);
+static void TEDestroyCoverFallbackHost(void);
 static CGFloat TESystemStatusBarPresentationAlpha(UIView *fg);
 
 static BOOL TEColorsVisuallyEqual(UIColor *a, UIColor *b) {
@@ -3545,6 +3552,63 @@ static UIView *TEOverlayContainerForHost(TEStatusBarOverlayHost *host, BOOL cove
     if (!host || !host->clock) return nil;
     if (cover) return TEOverlayForegroundAncestor(host->clock) ?: host->clock;
     return host->clock;
+}
+
+static UIView *TEFindCoverForegroundCandidate(UIView *v, NSInteger depth) {
+    if (!v || depth > 12) return nil;
+    NSString *cls = NSStringFromClass([v class]) ?: @"";
+    if ([cls rangeOfString:@"StatusBarForeground"].location != NSNotFound ||
+        [cls rangeOfString:@"ForegroundView"].location != NSNotFound) {
+        if (!v.hidden && v.alpha > 0.5) {
+            CGRect f = [v convertRect:v.bounds toView:nil];
+            if (f.size.width > 200.0 && f.size.height > 8.0 && f.size.height < 120.0 &&
+                f.origin.y < 120.0 && f.origin.x >= -1.0 && f.origin.x < 5.0) {
+                return v;
+            }
+        }
+        return nil;
+    }
+    for (UIView *sub in v.subviews) {
+        UIView *found = TEFindCoverForegroundCandidate(sub, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static UIView *TEFindVisibleCoverForegroundView(void) {
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        if (!w || w.hidden || w.alpha <= 0.01) continue;
+        if (w == gTENetOverlayWindow || w == gTEBatteryOverlayWindow || w == gTEChargeOverlayWindow) continue;
+        UIView *found = TEFindCoverForegroundCandidate(w, 0);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static BOOL TEHostClockInForegroundView(UIView *fg) {
+    if (!fg) return NO;
+    for (int i = 0; i < kTEOverlayHostMax; i++) {
+        UIView *clock = gTEOverlayHosts[i].clock;
+        if (clock && [clock isDescendantOfView:fg]) return YES;
+    }
+    return NO;
+}
+
+static void TEDestroyCoverFallbackHost(void) {
+    UILabel *labels[3] = { gTECoverNetLabel, gTECoverBatteryLabel, gTECoverChargeLabel };
+    for (int i = 0; i < 3; i++) {
+        if (labels[i]) {
+            [labels[i] removeFromSuperview];
+            [labels[i] release];
+        }
+    }
+    gTECoverNetLabel = nil;
+    gTECoverBatteryLabel = nil;
+    gTECoverChargeLabel = nil;
+    if (gTECoverFG) {
+        [gTECoverFG release];
+        gTECoverFG = nil;
+    }
 }
 
 static void TEInstallStatusOverlayHooks(void) {
@@ -3705,6 +3769,28 @@ static void TERefreshOverlayStyleAndColor(void) {
         if (host->chargeLabel) {
             if (host->chargeLabel.hidden != !chgAllowed) host->chargeLabel.hidden = !chgAllowed;
             if (chgAllowed) TEApplyOverlayLabelStyle(host->chargeLabel, color, shadow, offset);
+        }
+    }
+
+    if (cover && gTECoverFG) {
+        UIColor *white = [UIColor whiteColor];
+        BOOL netAllowed = netFeature && gTENetShowLockCached &&
+                          gTECoverNetLabel && gTECoverNetLabel.frame.size.width > 0.5;
+        BOOL batAllowed = batFeature && gTEBatteryShowLockCached &&
+                          gTECoverBatteryLabel && gTECoverBatteryLabel.frame.size.width > 0.5;
+        BOOL chgAllowed = chgFeature && gTEPluggedCached && gTEChargeShowLockCached &&
+                          gTECoverChargeLabel && gTECoverChargeLabel.frame.size.width > 0.5;
+        if (gTECoverNetLabel) {
+            if (gTECoverNetLabel.hidden != !netAllowed) gTECoverNetLabel.hidden = !netAllowed;
+            if (netAllowed) TEApplyOverlayLabelStyle(gTECoverNetLabel, white, nil, CGSizeZero);
+        }
+        if (gTECoverBatteryLabel) {
+            if (gTECoverBatteryLabel.hidden != !batAllowed) gTECoverBatteryLabel.hidden = !batAllowed;
+            if (batAllowed) TEApplyOverlayLabelStyle(gTECoverBatteryLabel, white, nil, CGSizeZero);
+        }
+        if (gTECoverChargeLabel) {
+            if (gTECoverChargeLabel.hidden != !chgAllowed) gTECoverChargeLabel.hidden = !chgAllowed;
+            if (chgAllowed) TEApplyOverlayLabelStyle(gTECoverChargeLabel, white, nil, CGSizeZero);
         }
     }
 }
@@ -4034,6 +4120,39 @@ static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics) {
             TERenderClockOverlayLabel(host->chargeLabel, container, chgText, chgOrigin,
                                       chgSize, chgWeight, NO, color, shadow, offset);
         }
+    }
+
+    if (cover) {
+        UIView *fg = TEFindVisibleCoverForegroundView();
+        if (fg && !TEHostClockInForegroundView(fg)) {
+            if (gTECoverFG != fg) {
+                if (gTECoverNetLabel) [gTECoverNetLabel removeFromSuperview];
+                if (gTECoverBatteryLabel) [gTECoverBatteryLabel removeFromSuperview];
+                if (gTECoverChargeLabel) [gTECoverChargeLabel removeFromSuperview];
+                if (gTECoverFG) [gTECoverFG release];
+                gTECoverFG = [fg retain];
+            }
+            if (!gTECoverNetLabel) gTECoverNetLabel = TENewClockOverlayLabel();
+            if (!gTECoverBatteryLabel) gTECoverBatteryLabel = TENewClockOverlayLabel();
+            if (!gTECoverChargeLabel) gTECoverChargeLabel = TENewClockOverlayLabel();
+            UIColor *white = [UIColor whiteColor];
+            if (netEnabled && netText) {
+                TERenderClockOverlayLabel(gTECoverNetLabel, gTECoverFG, netText, netOrigin,
+                                          netSize, netWeight, netMulti, white, nil, CGSizeZero);
+            }
+            if (batEnabled && batText) {
+                TERenderClockOverlayLabel(gTECoverBatteryLabel, gTECoverFG, batText, batOrigin,
+                                          batSize, batWeight, batMulti, white, nil, CGSizeZero);
+            }
+            if (chgEnabled && plugged && chgText) {
+                TERenderClockOverlayLabel(gTECoverChargeLabel, gTECoverFG, chgText, chgOrigin,
+                                          chgSize, chgWeight, NO, white, nil, CGSizeZero);
+            }
+        } else {
+            TEDestroyCoverFallbackHost();
+        }
+    } else {
+        TEDestroyCoverFallbackHost();
     }
 
     TERefreshOverlayStyleAndColor();
