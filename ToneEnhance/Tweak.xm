@@ -5442,14 +5442,17 @@ static UIView *TEFindVisibleStatusBarModernDeep(UIView *root, UIWindow *win, NSI
 }
 
 static UIView *TEFindStatusBarHostView(void) {
-    // iOS 15 实测有三套状态栏实例（TOPSCAN v2.7.18 定位）：
+    // iOS 15 实测有四套状态栏实例：
     // 1) 主屏/锁屏：UIStatusBarWindow 里的 UIStatusBar_Modern（alpha=1）；
     // 2) App 内真正渲染的：SBMainSwitcherWindow -> ... -> SBDeviceApplicationSceneView
     //    -> ... -> UIStatusBar_Modern（alpha=1），嵌套极深（>20 层）；
-    // 3) SBMainDisplaySceneLayoutWindow 里的 UIStatusBar_Modern：系统常驻 hidden，不渲染。
-    // 只挑当前真正可见的那一套；App 滚动隐藏状态栏时宿主淡出，我们随宿主一起隐藏。
+    // 3) SBMainDisplaySceneLayoutWindow 里的 UIStatusBar_Modern：常驻可见，控制中心/App 转场
+    //    期间 Switcher 那套先淡出约 1 秒，这段时间屏幕上出现的就是它（只有原生图标）。
+    //    v2.7.27 起作为过渡兜底宿主，避免这段空窗期我们的内容缺失；
+    // 4) 控制中心自己的窗口（跳过）。
     UIWindow *statusWin = nil;
     UIWindow *switcherWin = nil;
+    UIWindow *sceneWin = nil;
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (!w) continue;
         NSString *wc = NSStringFromClass([w class]) ?: @"";
@@ -5459,6 +5462,8 @@ static UIView *TEFindStatusBarHostView(void) {
             if (!statusWin) statusWin = w;
         } else if ([wc rangeOfString:@"SwitcherWindow"].location != NSNotFound) {
             if (!switcherWin) switcherWin = w;
+        } else if ([wc rangeOfString:@"SceneLayout"].location != NSNotFound) {
+            if (!sceneWin) sceneWin = w;
         }
     }
     if (statusWin) {
@@ -5473,6 +5478,17 @@ static UIView *TEFindStatusBarHostView(void) {
         if (swKey != sLastSwKey) {
             sLastSwKey = swKey;
             TEDiagLog(@"SWMODERN count=%ld visible=%d", (long)swCount, modern ? 1 : 0);
+        }
+        if (modern) return TEOverlayHostFromStatusBarModern(modern);
+    }
+    if (sceneWin) {
+        NSInteger scCount = 0;
+        UIView *modern = TEFindVisibleStatusBarModernDeep(sceneWin, sceneWin, &scCount);
+        static int sLastSceneHost = -1;
+        int scNow = modern ? 1 : 0;
+        if (scNow != sLastSceneHost) {
+            sLastSceneHost = scNow;
+            TEDiagLog(@"SCENEHOST count=%ld visible=%d", (long)scCount, scNow);
         }
         if (modern) return TEOverlayHostFromStatusBarModern(modern);
     }
