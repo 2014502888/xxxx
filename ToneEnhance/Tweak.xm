@@ -5668,10 +5668,49 @@ static void TEDiagDumpView(UIView *v, NSInteger depth, NSInteger maxDepth, NSInt
     }
 }
 
+static void TEDiagSearchStatusViews(UIView *v, NSString *path, NSInteger depth,
+                                    NSInteger *budget, NSString *winName, NSInteger *hits) {
+    if (!v || depth > 14 || !budget || *budget <= 0 || !hits || *hits >= 160) return;
+    (*budget)--;
+    NSString *cls = NSStringFromClass([v class]) ?: @"?";
+    NSString *cur = (path && path.length) ? [path stringByAppendingFormat:@"/%@", cls] : cls;
+    BOOL match = ([cls rangeOfString:@"StatusBar"].location != NSNotFound) ||
+                 ([cls rangeOfString:@"BatteryView"].location != NSNotFound) ||
+                 ([cls rangeOfString:@"WifiSignal"].location != NSNotFound) ||
+                 ([cls rangeOfString:@"CellularSignal"].location != NSNotFound) ||
+                 ([cls rangeOfString:@"CCUIStatus"].location != NSNotFound);
+    if (match) {
+        (*hits)++;
+        CGRect r = [v convertRect:v.bounds toView:nil];
+        id t = TEViewTextValue(v);
+        NSString *txt = @"";
+        if ([t isKindOfClass:[NSString class]] && [(NSString *)t length] > 0 && [(NSString *)t length] < 24) {
+            txt = [NSString stringWithFormat:@" text=%@", [(NSString *)t stringByReplacingOccurrencesOfString:@"\n" withString:@"\\n"]];
+        }
+        TEDiagLog(@"HIT [%@] %@ f=(%.0f,%.0f,%.0f,%.0f) h=%d a=%.2f%@",
+                  winName ?: @"?", cur, r.origin.x, r.origin.y, r.size.width, r.size.height,
+                  v.hidden ? 1 : 0, v.alpha, txt);
+    }
+    for (UIView *sub in v.subviews) {
+        if (*budget <= 0 || *hits >= 160) break;
+        TEDiagSearchStatusViews(sub, cur, depth + 1, budget, winName, hits);
+    }
+}
+
 static void TEDiagDumpStatusBarTree(NSString *tag) {
     TEDiagLog(@"=== TREE %@ ===", tag ?: @"");
     NSArray<UIWindow *> *wins = TEAllWindowsIncludingScenes();
     TEDiagLog(@"windows=%lu", (unsigned long)wins.count);
+    NSInteger totalHits = 0;
+    for (UIWindow *w in wins) {
+        if (!w) continue;
+        NSString *wc = NSStringFromClass([w class]) ?: @"?";
+        NSInteger searchBudget = 2500;
+        for (UIView *sub in w.subviews) {
+            if (searchBudget <= 0 || totalHits >= 160) break;
+            TEDiagSearchStatusViews(sub, wc, 1, &searchBudget, wc, &totalHits);
+        }
+    }
     for (UIWindow *w in wins) {
         if (!w) continue;
         NSString *wc = NSStringFromClass([w class]) ?: @"?";
@@ -5740,6 +5779,9 @@ static void TEDiagStateCheck(void) {
         } else {
             TEDiagFlush();
         }
+    } else if (now - sLastDump > 8.0) {
+        sLastDump = now;
+        TEDiagDumpStatusBarTree([key stringByAppendingString:@" periodic"]);
     }
 }
 
