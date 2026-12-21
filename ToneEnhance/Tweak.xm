@@ -3357,17 +3357,18 @@ static NSString *TEColorSignature(UIColor *c) {
 }
 
 static NSString *gTELastAppliedSBSig = nil;
+static BOOL gTECurrentCover = NO;
 
 static NSString *TECurrentSBSignature(void) {
-    BOOL cover = TEOverlayCoverSheetPresented();
     return [NSString stringWithFormat:@"v%d|c%@|cv%d|sh%@|%.1f,%.1f",
-            (int)gTEStatusBarTimeVisible, TEColorSignature(gTEStatusBarTimeTextColor), (int)cover,
+            (int)gTEStatusBarTimeVisible, TEColorSignature(gTEStatusBarTimeTextColor), (int)gTECurrentCover,
             TEColorSignature(gTEStatusBarTimeShadowColor),
             gTEStatusBarTimeShadowOffset.width, gTEStatusBarTimeShadowOffset.height];
 }
 
 static void TEUpdateStatusBarTimeState(void) {
     BOOL cover = TEOverlayCoverSheetPresented();
+    NSTimeInterval now = CACurrentMediaTime();
     UIWindowScene *sbScene = nil;
     for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
         if ([sc isKindOfClass:[UIWindowScene class]]) {
@@ -3376,6 +3377,40 @@ static void TEUpdateStatusBarTimeState(void) {
         }
     }
 
+    // 缓存 SpringBoard 自己的状态栏时间视图：App 前台时它不可见但通常仍在窗口树里，
+    // 不因“不可见”而丢弃，避免 20Hz 里反复全窗口扫描。
+    static BOOL sLastCoverForScan = NO;
+    UIView *v = gTEStatusBarTimeView;
+    if (v && !TEStatusBarTimeViewLooksValid(v)) {
+        [gTEStatusBarTimeView release];
+        gTEStatusBarTimeView = nil;
+        v = nil;
+    }
+    if (!v) {
+        BOOL allowScan = !cover || !sLastCoverForScan;
+        if (allowScan) {
+            UIView *found = TEFindStatusBarTimeView();
+            if (found) {
+                [found retain];
+                gTEStatusBarTimeView = found;
+                v = found;
+            }
+        }
+    }
+    sLastCoverForScan = cover;
+    BOOL tvVisible = (v != nil) && TEViewVisibleForStatusBar(v);
+
+    // 主屏 -> App 过渡：SpringBoard 状态栏时间视图一开始隐藏就立即隐藏悬浮，
+    // 等过渡动画（约 0.28s）结束后再淡入为 App 自己的状态栏颜色，避免错位/闪烁。
+    static BOOL sHasPrevTV = NO;
+    static BOOL sPrevTVVisible = NO;
+    static NSTimeInterval sAppTransitionHideUntil = 0.0;
+    if (sHasPrevTV && sPrevTVVisible && !tvVisible) {
+        sAppTransitionHideUntil = now + 0.28;
+    }
+    sPrevTVVisible = tvVisible;
+    sHasPrevTV = YES;
+
     BOOL hidden = YES;
     NSInteger style = -1;
     UIColor *fgColor = nil;
@@ -3383,7 +3418,18 @@ static void TEUpdateStatusBarTimeState(void) {
     BOOL fromMgr = TEFrontmostStatusBarInfo(&hidden, &style, &fgColor, &fgAlpha);
     if (fromMgr) {
         // SpringBoard 的 SBStatusBarManager 记录当前最前台 App/场景的状态栏样式与显隐
-        BOOL visible = !hidden && fgAlpha > 0.01;
+        BOOL visible;
+        if (cover) {
+            visible = YES;
+        } else if (hidden || fgAlpha <= 0.01) {
+            visible = NO;
+        } else if (tvVisible) {
+            visible = YES;
+        } else if (now < sAppTransitionHideUntil) {
+            visible = NO;
+        } else {
+            visible = YES;
+        }
         UIColor *textColor = nil;
         if (cover) {
             textColor = [UIColor whiteColor];
@@ -3404,26 +3450,11 @@ static void TEUpdateStatusBarTimeState(void) {
         gTEStatusBarTimeTextColor = textColor;
         if (gTEStatusBarTimeShadowColor) { [gTEStatusBarTimeShadowColor release]; gTEStatusBarTimeShadowColor = nil; }
         gTEStatusBarTimeShadowOffset = CGSizeZero;
+        gTECurrentCover = cover;
         TEWriteDiagState("sbm");
         return;
     }
 
-    UIView *cached = gTEStatusBarTimeView;
-    if (cached && (!TEStatusBarTimeViewLooksValid(cached) || !TEViewVisibleForStatusBar(cached))) {
-        [gTEStatusBarTimeView release];
-        gTEStatusBarTimeView = nil;
-        cached = nil;
-    }
-    if (!cached) {
-        UIView *found = TEFindStatusBarTimeView();
-        if (found) {
-            [found retain];
-            gTEStatusBarTimeView = found;
-            cached = found;
-        }
-    }
-
-    UIView *v = gTEStatusBarTimeView;
     if (!v) {
         UIStatusBarManager *mgr = sbScene ? sbScene.statusBarManager : nil;
         BOOL hidden2 = YES;
@@ -3445,12 +3476,13 @@ static void TEUpdateStatusBarTimeState(void) {
         gTEStatusBarTimeTextColor = textColor;
         if (gTEStatusBarTimeShadowColor) { [gTEStatusBarTimeShadowColor release]; gTEStatusBarTimeShadowColor = nil; }
         gTEStatusBarTimeShadowOffset = CGSizeZero;
+        gTECurrentCover = cover;
         TEWriteDiagState("mgr");
         return;
     }
 
     UIWindow *win = v.window;
-    gTEStatusBarTimeVisible = TEViewVisibleForStatusBar(v);
+    gTEStatusBarTimeVisible = tvVisible;
     gTEStatusBarTimeWindowLevel = win ? win.windowLevel : 0.0;
     UIWindowScene *scene = win ? win.windowScene : nil;
     if (scene != gTEStatusBarTimeWindowScene) {
@@ -3484,6 +3516,7 @@ static void TEUpdateStatusBarTimeState(void) {
     [gTEStatusBarTimeShadowColor release];
     gTEStatusBarTimeShadowColor = shadowColor;
     gTEStatusBarTimeShadowOffset = shadowOffset;
+    gTECurrentCover = cover;
     TEWriteDiagState("view");
 }
 
@@ -3636,14 +3669,14 @@ static void TESetOverlayVisible(TEStatusOverlayKind kind, UIWindow *window, BOOL
             window.hidden = NO;
         }
         if (window.alpha < 0.999) {
-            [UIView animateWithDuration:0.22 delay:0.0
+            [UIView animateWithDuration:0.25 delay:0.0
                                 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                              animations:^{ window.alpha = 1.0; }
                              completion:nil];
         }
     } else {
         if (window.hidden) return;
-        [UIView animateWithDuration:0.18 delay:0.0
+        [UIView animateWithDuration:0.22 delay:0.0
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{ window.alpha = 0.0; }
                          completion:^(BOOL finished) {
@@ -3655,6 +3688,19 @@ static void TESetOverlayVisible(TEStatusOverlayKind kind, UIWindow *window, BOOL
     }
 }
 
+static BOOL TEColorsVisuallyEqual(UIColor *a, UIColor *b) {
+    if (a == b) return YES;
+    if (![a isKindOfClass:[UIColor class]] || ![b isKindOfClass:[UIColor class]]) return NO;
+    CGFloat ar = 0.0, ag = 0.0, ab = 0.0, aa = 0.0;
+    CGFloat br = 0.0, bg = 0.0, bb = 0.0, ba = 0.0;
+    BOOL aok = [a getRed:&ar green:&ag blue:&ab alpha:&aa];
+    BOOL bok = [b getRed:&br green:&bg blue:&bb alpha:&ba];
+    if (!aok) { CGFloat w = 0.0; if ([a getWhite:&w alpha:&aa]) { ar = ag = ab = w; aok = YES; } }
+    if (!bok) { CGFloat w = 0.0; if ([b getWhite:&w alpha:&ba]) { br = bg = bb = w; bok = YES; } }
+    if (!aok || !bok) return [a isEqual:b];
+    return fabs(ar - br) < 0.02 && fabs(ag - bg) < 0.02 && fabs(ab - bb) < 0.02 && fabs(aa - ba) < 0.02;
+}
+
 static void TERenderOverlay(UIWindow *window, UILabel *label, NSString *text,
                             CGFloat fontSize, int weightLevel, BOOL visible,
                             BOOL multiline, CGPoint origin) {
@@ -3662,7 +3708,6 @@ static void TERenderOverlay(UIWindow *window, UILabel *label, NSString *text,
     if (!visible) return;
 
     TESyncOverlayWindowWithStatusBar(window);
-    TEApplyStatusBarTimeStyleToLabel(label);
     UIFontWeight weight = TEWeightValueForLevel(weightLevel);
     label.font = [UIFont monospacedDigitSystemFontOfSize:fontSize weight:weight];
     label.text = text ?: @"";
@@ -3676,6 +3721,18 @@ static void TERenderOverlay(UIWindow *window, UILabel *label, NSString *text,
 
     window.frame = TEClampedOverlayFrame(origin, CGSizeMake(windowW, windowH));
     label.frame = CGRectMake(6.0, 2.0, labelW, labelH);
+
+    UIColor *targetColor = gTEStatusBarTimeTextColor ?: [UIColor whiteColor];
+    if (!TEColorsVisuallyEqual(label.textColor, targetColor)) {
+        // 状态栏文字黑/白切换时交叉淡变，避免瞬间跳色
+        [UIView transitionWithView:label duration:0.22
+                          options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
+                       animations:^{
+            TEApplyStatusBarTimeStyleToLabel(label);
+        } completion:nil];
+    } else {
+        TEApplyStatusBarTimeStyleToLabel(label);
+    }
 }
 
 static BOOL TEOverlayCoverSheetPresented(void) {
