@@ -28,9 +28,31 @@
 #import <net/if.h>
 #import <net/if_var.h>
 #import <IOKit/IOKitLib.h>
+#import <fcntl.h>
+#import <unistd.h>
+#import <stdarg.h>
+#import <stdio.h>
 #import "ToneEnhanceIcons.h"
 
 extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
+
+static void TEDbgLog(const char *fmt, ...) {
+    static int sCount = 0;
+    if (sCount >= 6000) return;
+    sCount++;
+    int fd = open("/var/mobile/te_dbg.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    char b[640];
+    int n = snprintf(b, sizeof(b), "[%d:%d] ", (int)getpid(), sCount);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b + n, sizeof(b) - (size_t)n, fmt, ap);
+    va_end(ap);
+    size_t l = strlen(b);
+    if (l < sizeof(b) - 1) b[l++] = '\n';
+    (void)write(fd, b, l);
+    close(fd);
+}
 
 static NSString * const kTEPrefsDomain = @"com.chinapost.toneenhance";
 
@@ -5217,8 +5239,12 @@ static void TEAdoptStatusBarRoot(UIView *root) {
     UIView *fg = TEFindStatusBarForegroundView(root);
     if (!fg) return;
 
+    static int sAdoptLogs = 0;
+    BOOL logIt = (sAdoptLogs < 120);
+    if (logIt) { sAdoptLogs++; TEDbgLog("adopt root=%s fg=%p curHost=%p contentSuper=%p", class_getName(object_getClass(root)), fg, gTEStatusBarHostView, gTEOverlayContentView.superview); }
     gTEAdoptingStatusBar = YES;
     TEAttachOverlayContentToStatusBarHost(fg);
+    if (logIt) TEDbgLog("adopt attachDone");
     if (gTEFloatingOverlayWindow) {
         if (!gTEFloatingOverlayWindow.hidden) gTEFloatingOverlayWindow.hidden = YES;
         if (gTEFloatingOverlayWindow.alpha != 0.0) gTEFloatingOverlayWindow.alpha = 0.0;
@@ -5609,11 +5635,15 @@ static void TECheckStatusBarChange(void) {
 }
 
 static void TEOverlayTick(void) {
+    static int sTickLogs = 0;
+    BOOL logIt = (sTickLogs < 15);
+    if (logIt) { sTickLogs++; TEDbgLog("tick enter %d", sTickLogs); }
     CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
     TEMigrateOverlayPrefsIfNeeded();
     TEReloadOverlayFeatureFlags();
     TEEnsureFloatingOverlayWindow();
     TEUpdateStatusBarTimeState();
+    if (logIt) TEDbgLog("tick after time state");
 
     if (gTENetFeatureEnabled) {
         TEUpdateNetworkSpeedSample();
@@ -5637,15 +5667,25 @@ static void TEOverlayTick(void) {
 }
 
 static void TEStatusBarLayoutHook(id self, SEL _cmd) {
+    static int sLayoutLogs = 0;
+    BOOL logIt = ([NSThread isMainThread] && sLayoutLogs < 150);
+    if (logIt) { sLayoutLogs++; TEDbgLog("layout enter cls=%s", class_getName(object_getClass(self))); }
     IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (logIt) TEDbgLog("layout orig=%p", orig);
     if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    if (logIt) TEDbgLog("layout origRet");
     if ([NSThread isMainThread]) TEAdoptStatusBarRoot((UIView *)self);
+    if (logIt) TEDbgLog("layout exit");
 }
 
 static void TEStatusBarDidMoveHook(id self, SEL _cmd) {
+    static int sMoveLogs = 0;
+    BOOL logIt = ([NSThread isMainThread] && sMoveLogs < 80);
+    if (logIt) { sMoveLogs++; TEDbgLog("didMove enter cls=%s", class_getName(object_getClass(self))); }
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
     if ([NSThread isMainThread]) TEAdoptStatusBarRoot((UIView *)self);
+    if (logIt) TEDbgLog("didMove exit");
 }
 
 static void TEForceNativeClockHiddenIfNeeded(id self) {
@@ -5672,13 +5712,18 @@ static void TEForceNativeClockHiddenIfNeeded(id self) {
 // 原生状态栏时钟文本视图的颜色/文本 setter：系统每次更新样式都会立刻被拦下并保持透明，
 // 避免“扫描间隔内原生时间闪一下”以及控制中心关闭时原生时间先出现。
 static void TEStatusBarStringSetTextColorHook(id self, SEL _cmd, id color) {
+    static int sColorLogs = 0;
+    BOOL logIt = (sColorLogs < 80);
+    if (logIt) { sColorLogs++; TEDbgLog("color enter cls=%s", class_getName(object_getClass(self))); }
     IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (!orig) return;
+    if (!orig) { if (logIt) TEDbgLog("color NO_ORIG"); return; }
     if (gTETimeFeatureEnabled) {
         id t = TEViewTextValue(self);
         if ([t isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(t)) {
             TENativeClockEntryForView(self, YES);
+            if (logIt) TEDbgLog("color beforeOrig clock");
             ((void (*)(id, SEL, id))orig)(self, _cmd, [UIColor clearColor]);
+            if (logIt) TEDbgLog("color afterOrig clock");
             return;
         }
     }
@@ -5686,9 +5731,15 @@ static void TEStatusBarStringSetTextColorHook(id self, SEL _cmd, id color) {
 }
 
 static void TEStatusBarStringSetTextHook(id self, SEL _cmd, id text) {
+    static int sTextLogs = 0;
+    BOOL logIt = (sTextLogs < 80);
+    if (logIt) { sTextLogs++; TEDbgLog("text enter cls=%s", class_getName(object_getClass(self))); }
     IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (!orig) { if (logIt) TEDbgLog("text NO_ORIG"); return; }
     if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, text);
+    if (logIt) TEDbgLog("text origRet");
     TEForceNativeClockHiddenIfNeeded(self);
+    if (logIt) TEDbgLog("text exit");
 }
 
 static void TEStatusBarStringSetAttributedTextHook(id self, SEL _cmd, id text) {
@@ -5698,21 +5749,30 @@ static void TEStatusBarStringSetAttributedTextHook(id self, SEL _cmd, id text) {
 }
 
 static void TEStatusBarStringSetAlphaHook(id self, SEL _cmd, CGFloat alpha) {
+    static int sAlphaLogs = 0;
+    BOOL logIt = (sAlphaLogs < 120);
+    if (logIt) { sAlphaLogs++; TEDbgLog("alpha enter cls=%s self=%p a=%.2f time=%d", class_getName(object_getClass(self)), self, alpha, gTETimeFeatureEnabled); }
     IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (!orig) return;
+    if (!orig) { if (logIt) TEDbgLog("alpha NO_ORIG"); return; }
+    if (logIt) TEDbgLog("alpha orig=%p", orig);
     if (gTETimeFeatureEnabled) {
         id t = TEViewTextValue(self);
         if ([t isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(t)) {
+            if (logIt) TEDbgLog("alpha clock branch");
             TENativeClockEntry *e = TENativeClockEntryForView(self, YES);
             if (e && !e->hiddenByUs) {
                 if (alpha > 0.01) e->origAlpha = alpha;
                 e->hiddenByUs = YES;
             }
+            if (logIt) TEDbgLog("alpha beforeOrig clock");
             ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, 0.0);
+            if (logIt) TEDbgLog("alpha afterOrig clock");
             return;
         }
     }
+    if (logIt) TEDbgLog("alpha beforeOrig pass");
     ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, alpha);
+    if (logIt) TEDbgLog("alpha afterOrig pass");
 }
 
 static void TEStatusBarStringApplyStyleHook(id self, SEL _cmd, id attrs) {
@@ -5794,8 +5854,11 @@ static void TEStartStatusOverlayServices(void) {
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
+        TEDbgLog("svc 0.05s start");
         TEEnsureFloatingOverlayWindow();
+        TEDbgLog("svc window ensured");
         TEUpdateStatusBarTimeState();
+        TEDbgLog("svc time state updated");
         TEReloadOverlayFeatureFlags();
         if (gTEStatusCheckTimer) return;
         gTEStatusCheckTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
@@ -5805,7 +5868,10 @@ static void TEStartStatusOverlayServices(void) {
                                   (uint64_t)(0.05 * NSEC_PER_SEC),
                                   (uint64_t)(0.01 * NSEC_PER_SEC));
         dispatch_source_set_event_handler(gTEStatusCheckTimer, ^{
+            static int sChkLogs = 0;
+            if (sChkLogs < 20) { sChkLogs++; TEDbgLog("statusCheck timer tick %d", sChkLogs); }
             TECheckStatusBarChange();
+            if (sChkLogs <= 20) TEDbgLog("statusCheck timer done %d", sChkLogs);
         });
         dispatch_resume(gTEStatusCheckTimer);
         TECheckStatusBarChange();
@@ -5856,6 +5922,7 @@ static void TERegisterRespringListener(void) {
     @autoreleasepool {
         NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
         if ([bid isEqualToString:@"com.apple.springboard"]) {
+            TEDbgLog("ctor begin");
             TERegisterRespringListener();
             TEPublishPhoneStates();
             TEInstallAudioHooks();
@@ -5863,22 +5930,29 @@ static void TERegisterRespringListener(void) {
             TEInstallPageControlHook();
             TEInstallGestureObservers();
             TEInstallSpringBoardFeatureHooks();
+            TEDbgLog("ctor before overlay hooks origCount=%d", gOrigHookCount);
             TEInstallStatusOverlayHooks();
+            TEDbgLog("ctor after overlay hooks origCount=%d", gOrigHookCount);
             TEStartStatusOverlayServices();
+            TEDbgLog("ctor services started origCount=%d", gOrigHookCount);
 
             // 部分框架类加载略晚，补扫（已 hook 的会跳过）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
+                TEDbgLog("after 0.8s start");
                 TEInstallShotHooks();
                 TEInstallPageControlHook();
                 TEInstallSpringBoardFeatureHooks();
                 TEInstallStatusOverlayHooks();
+                TEDbgLog("after 0.8s done origCount=%d", gOrigHookCount);
             });
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
+                TEDbgLog("after 2.5s start");
                 TEInstallSpringBoardFeatureHooks();
                 TEInstallStatusOverlayHooks();
                 TEPublishPhoneStates();
+                TEDbgLog("after 2.5s done");
             });
         } else if ([bid isEqualToString:@"com.apple.mobilephone"]) {
             TEInstallPhoneHooks();
