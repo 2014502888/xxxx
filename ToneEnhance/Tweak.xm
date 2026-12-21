@@ -4021,8 +4021,11 @@ static void TEStartStatusOverlayServices(void) {
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
+        TETrace(@"0.4s block begin");
         TEEnsureStatusBarOverlayHosts();
+        TETrace(@"0.4s ensure end");
         TEUpdateStatusBarTimeState();
+        TETrace(@"0.4s sbstate end");
         if (gTEStatusCheckTimer) return;
         gTEStatusCheckTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         if (!gTEStatusCheckTimer) return;
@@ -4072,7 +4075,6 @@ static void TERegisterRespringListener(void) {
     @autoreleasepool {
         NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
         if ([bid isEqualToString:@"com.apple.springboard"]) {
-            TETrace(@"ctor springboard begin");
             TERegisterRespringListener();
             TEPublishPhoneStates();
             TEInstallAudioHooks();
@@ -4081,9 +4083,7 @@ static void TERegisterRespringListener(void) {
             TEInstallGestureObservers();
             TEInstallSpringBoardFeatureHooks();
             TEInstallStatusOverlayHooks();
-            TETrace(@"ctor before overlay services");
             TEStartStatusOverlayServices();
-            TETrace(@"ctor springboard end");
 
             // 部分框架类加载略晚，补扫（已 hook 的会跳过）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
