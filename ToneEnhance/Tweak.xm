@@ -3683,7 +3683,7 @@ static BOOL TEOverlayCoverSheetPresented(void) {
 
     CGSize screen = TEOverlayScreenSize();
     CGRect screenRect = CGRectMake(0.0, 0.0, screen.width, screen.height);
-    for (UIWindow *w in TEAllWindows()) {
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (!w || w.hidden || w.alpha <= 0.01) continue;
         if (w == gTENetOverlayWindow || w == gTEBatteryOverlayWindow || w == gTEChargeOverlayWindow) continue;
         NSString *wcls = NSStringFromClass([w class]) ?: @"";
@@ -3974,7 +3974,8 @@ static void TETraceTick(void) {
     CGFloat a = -1.0;
     TEFrontmostStatusBarInfo(&hidden, &style, &c, &a);
     BOOL cover = TEOverlayCoverSheetPresented();
-    UIView *tv = gTEStatusBarTimeView;
+    UIView *tv = gTEStatusBarTimeView ?: TEFindStatusBarTimeView();
+    BOOL tvvis = tv ? TEViewVisibleForStatusBar(tv) : NO;
     float pres = -1.0f;
     if (tv) {
         CALayer *pl = tv.layer.presentationLayer;
@@ -3982,15 +3983,14 @@ static void TETraceTick(void) {
     }
     NSString *key = [NSString stringWithFormat:@"%d|%ld|%d|%.2f|%d|%d|%d|%.2f|%d|%d",
                      (int)hidden, (long)style, c ? 1 : 0, a, (int)cover, (int)gTEStatusBarTimeVisible,
-                     tv ? 1 : 0, pres, (int)(gTENetOverlayWindow ? gTENetOverlayWindow.hidden : 1),
-                     (int)gTENetOverlayDesiredVisible];
+                     tv ? 1 : 0, pres, (int)tvvis, (int)gTENetOverlayDesiredVisible];
     if (gTETraceLastKey && [key isEqualToString:gTETraceLastKey]) return;
     [gTETraceLastKey release];
     gTETraceLastKey = [key copy];
     NSString *line = [NSString stringWithFormat:
-        @"t=%.2f hid=%d st=%ld col=%@ a=%.2f cov=%d sbvis=%d tv=%d pres=%.2f netH=%d netA=%.2f netDes=%d batH=%d batA=%.2f",
+        @"t=%.2f hid=%d st=%ld col=%@ a=%.2f cov=%d sbvis=%d tv=%d tvvis=%d pres=%.2f netH=%d netA=%.2f netDes=%d batH=%d batA=%.2f",
         now - gTETraceStart, (int)hidden, (long)style, c ? TEColorSignature(c) : @"nil", a, (int)cover,
-        (int)gTEStatusBarTimeVisible, tv ? 1 : 0, pres,
+        (int)gTEStatusBarTimeVisible, tv ? 1 : 0, (int)tvvis, pres,
         (int)(gTENetOverlayWindow ? gTENetOverlayWindow.hidden : 1),
         gTENetOverlayWindow ? gTENetOverlayWindow.alpha : -1.0, (int)gTENetOverlayDesiredVisible,
         (int)(gTEBatteryOverlayWindow ? gTEBatteryOverlayWindow.hidden : 1),
