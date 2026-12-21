@@ -3951,11 +3951,38 @@ static void TECommitStatusBarSignature(void) {
 
 static void TEOverlayTick(void);
 
+static CGFloat TEEffectiveAlpha(UIView *v) {
+    CGFloat a = 1.0;
+    UIView *p = v;
+    int n = 0;
+    while (p && n < 10) { a *= p.alpha; p = p.superview; n++; }
+    if (v.window) a *= v.window.alpha;
+    return a;
+}
+static BOOL TEAnyHidden(UIView *v) {
+    UIView *p = v;
+    int n = 0;
+    while (p && n < 10) { if (p.hidden) return YES; p = p.superview; n++; }
+    if (v.window && v.window.hidden) return YES;
+    return NO;
+}
+static void TELogHostLine(int i, TEStatusBarOverlayHost *h, const char *tag) {
+    if (!h->fg) return;
+    CGRect lab = [h->netLabel convertRect:h->netLabel.bounds toView:nil];
+    CGRect fgr = [h->fg convertRect:h->fg.bounds toView:nil];
+    UIWindow *win = h->fg.window;
+    TELog([NSString stringWithFormat:@"%s h%d win=%@ wh=%d wa=%.2f wf=%@ lab=%@ fgr=%@ lf=%@ effA=%.2f hid=%d lhid=%d cha=%.2f %.2f cover=%d %@",
+           tag, i, win ? NSStringFromClass([win class]) : @"nil", win ? (win.hidden ? 1 : 0) : -1, win ? win.alpha : -1.0,
+           win ? NSStringFromCGRect(win.frame) : @"nil", NSStringFromCGRect(lab), NSStringFromCGRect(fgr),
+           NSStringFromCGRect(h->netLabel.frame), TEEffectiveAlpha(h->fg), TEAnyHidden(h->fg) ? 1 : 0,
+           h->netLabel.hidden ? 1 : 0, h->fg.alpha, h->fg.window ? h->fg.window.alpha : -1.0,
+           gTECurrentCover ? 1 : 0, TEParentChain(h->fg)]);
+}
 static void TELogHostMotion(void) {
-    static CGPoint sLastLab[8];
-    static CGRect sLastFG[8];
+    static CGRect sLab[8];
+    static CGFloat sEff[8];
+    static int sHid[8];
     static int sInit = 0;
-    static CGPoint sLastWinOrigin;
     static int sLastWinCount = -1;
     NSArray *wins = TEAllWindowsIncludingScenes();
     if ((int)wins.count != sLastWinCount) {
@@ -3970,23 +3997,18 @@ static void TELogHostMotion(void) {
         TEStatusBarOverlayHost *h = &gTEOverlayHosts[i];
         if (!h->fg || !h->netLabel) continue;
         CGRect lab = [h->netLabel convertRect:h->netLabel.bounds toView:nil];
-        CGRect fgr = [h->fg convertRect:h->fg.bounds toView:nil];
-        UILabel *l = h->netLabel;
-        if (!sInit || fabs(lab.origin.x - sLastLab[i].x) > 0.4 || fabs(lab.origin.y - sLastLab[i].y) > 0.4 ||
-            fabs(fgr.origin.y - sLastFG[i].origin.y) > 0.4 || fabs(fgr.size.height - sLastFG[i].size.height) > 0.4 ||
-            fabs(l.frame.origin.y - sLastFG[i].origin.x) > 0.4) {
-            TELog([NSString stringWithFormat:@"motion h%d win=%@ lab=%@ fgr=%@ lf=%@ hidden=%d cover=%d %@",
-                   i, h->fg.window ? NSStringFromClass([h->fg.window class]) : @"nil",
-                   NSStringFromCGRect(lab), NSStringFromCGRect(fgr), NSStringFromCGRect(l.frame),
-                   l.hidden ? 1 : 0, gTECurrentCover ? 1 : 0, TEParentChain(h->fg)]);
-            sLastLab[i] = lab.origin;
-            sLastFG[i].origin.y = fgr.origin.y;
-            sLastFG[i].size.height = fgr.size.height;
-            sLastFG[i].origin.x = l.frame.origin.y;
+        CGFloat eff = TEEffectiveAlpha(h->fg);
+        int hid = (TEAnyHidden(h->fg) || h->netLabel.hidden) ? 1 : 0;
+        BOOL changed = !sInit ||
+            fabs(lab.origin.x - sLab[i].origin.x) > 0.4 || fabs(lab.origin.y - sLab[i].origin.y) > 0.4 ||
+            fabs(lab.size.width - sLab[i].size.width) > 0.4 || fabs(lab.size.height - sLab[i].size.height) > 0.4 ||
+            fabs(eff - sEff[i]) > 0.03 || hid != sHid[i];
+        if (changed) {
+            TELogHostLine(i, h, "motion");
+            sLab[i] = lab; sEff[i] = eff; sHid[i] = hid;
         }
     }
     sInit = 1;
-    (void)sLastWinOrigin;
 }
 
 static void TECheckStatusBarChange(void) {
@@ -4010,6 +4032,9 @@ static void TEOverlayTick(void) {
     if (needBattery) metrics = TEGetBatteryMetrics();
 
     TEUpdateAllOverlayLabels(metrics);
+    for (int i = 0; i < kTEOverlayHostMax; i++) {
+        if (gTEOverlayHosts[i].fg) TELogHostLine(i, &gTEOverlayHosts[i], "tick");
+    }
     TECommitStatusBarSignature();
 }
 
