@@ -4449,10 +4449,24 @@ static void TEApplyOverlayLabelStyle(UILabel *label, UIColor *color, UIColor *sh
     }
 }
 
+static UIView *TEFindStatusBarModernRecursive(UIView *v, int depth) {
+    if (!v || depth > 12) return nil;
+    NSString *cls = NSStringFromClass([v class]) ?: @"";
+    if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) {
+        if (!v.hidden && v.alpha > 0.5) return v;
+        return nil;
+    }
+    if (v == gTEOverlayContentView) return nil;
+    for (UIView *sub in v.subviews) {
+        UIView *found = TEFindStatusBarModernRecursive(sub, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
 static UIView *TEResolveStatusBarHostView(void) {
     UIView *statusBarWindowModern = nil;
     UIView *sceneLayoutModern = nil;
-    UIView *otherModern = nil;
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (![w isKindOfClass:[UIWindow class]]) continue;
         if (w == gTEFloatingOverlayWindow) continue;
@@ -4461,22 +4475,19 @@ static UIView *TEResolveStatusBarHostView(void) {
         BOOL isStatusBarWindow = ([wcls rangeOfString:@"StatusBarWindow"].location != NSNotFound);
         BOOL isSceneLayoutWindow = ([wcls rangeOfString:@"SceneLayout"].location != NSNotFound);
         if (!isStatusBarWindow && !isSceneLayoutWindow) continue;
-        for (UIView *sub in w.subviews) {
-            NSString *scls = NSStringFromClass([sub class]) ?: @"";
-            if ([scls rangeOfString:@"UIStatusBar_Modern"].location == NSNotFound) continue;
-            if (sub.hidden || sub.alpha <= 0.5) continue;
-            if (isStatusBarWindow) {
-                statusBarWindowModern = sub;
-            } else if (isSceneLayoutWindow) {
-                sceneLayoutModern = sub;
-            }
+        UIView *modern = TEFindStatusBarModernRecursive(w, 0);
+        if (!modern) continue;
+        if (isStatusBarWindow) {
+            statusBarWindowModern = modern;
+        } else if (isSceneLayoutWindow) {
+            sceneLayoutModern = modern;
         }
     }
     // 桌面 / SpringBoard 前台使用 UIStatusBarWindow 的 Modern；
     // App 前台时 UIStatusBarWindow 的 Modern alpha 变 0，真正可见的状态栏在场景布局窗口里的 Modern。
     if (statusBarWindowModern) return statusBarWindowModern;
     if (sceneLayoutModern) return sceneLayoutModern;
-    return otherModern;
+    return nil;
 }
 
 static void TEAttachOverlayContentToFallbackWindow(void) {
