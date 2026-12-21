@@ -3368,6 +3368,7 @@ typedef struct {
     UILabel *netLabel;
     UILabel *batteryLabel;
     UILabel *chargeLabel;
+    CFAbsoluteTime lastSeen;
 } TEStatusBarOverlayHost;
 
 static TEStatusBarOverlayHost gTEOverlayHosts[kTEOverlayHostMax];
@@ -3387,6 +3388,7 @@ static void TEOverlayTick(void);
 static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics);
 static void TERefreshOverlayStyleAndColor(void);
 static void TEEnsureStatusBarOverlayHosts(void);
+static void TECleanupStaleOverlayHosts(void);
 static CGFloat TESystemStatusBarPresentationAlpha(UIView *fg);
 
 static BOOL TEColorsVisuallyEqual(UIColor *a, UIColor *b) {
@@ -3428,8 +3430,12 @@ static void TEDestroyOverlayHost(TEStatusBarOverlayHost *host) {
 
 static TEStatusBarOverlayHost *TEOverlayHostForClockView(UIView *clock) {
     if (!clock) return NULL;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     for (int i = 0; i < kTEOverlayHostMax; i++) {
-        if (gTEOverlayHosts[i].clock == clock) return &gTEOverlayHosts[i];
+        if (gTEOverlayHosts[i].clock == clock) {
+            gTEOverlayHosts[i].lastSeen = now;
+            return &gTEOverlayHosts[i];
+        }
     }
 
     // 清理已经脱离窗口树的旧宿主，腾出槽位
@@ -3449,6 +3455,7 @@ static TEStatusBarOverlayHost *TEOverlayHostForClockView(UIView *clock) {
     TEStatusBarOverlayHost *host = &gTEOverlayHosts[slot];
     memset(host, 0, sizeof(*host));
     host->clock = [clock retain];
+    host->lastSeen = now;
 
     // 标签需要画到时间视图边界之外（例如左侧网速、右侧电池），确保不被时间视图裁剪
     if (clock.clipsToBounds) clock.clipsToBounds = NO;
@@ -3500,6 +3507,44 @@ static void TEEnsureStatusBarOverlayHosts(void) {
             TEScanClockViewsInView(w, 0, &budget);
         }
     }
+    TECleanupStaleOverlayHosts();
+}
+
+static void TECleanupStaleOverlayHosts(void) {
+    if (gTECurrentCover) return;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    for (int i = 0; i < kTEOverlayHostMax; i++) {
+        UIView *clock = gTEOverlayHosts[i].clock;
+        if (!clock) continue;
+        // 4 秒内未再被扫描到（旧 App 的时间视图已销毁/替换）则释放槽位，避免多次切 App 后槽位耗尽
+        if (now - gTEOverlayHosts[i].lastSeen > 4.0 || (!clock.window && !clock.superview)) {
+            TEDestroyOverlayHost(&gTEOverlayHosts[i]);
+        }
+    }
+}
+
+// 锁屏/通知中心页面系统状态栏只显示运营商+电池，时间视图本身是隐藏的；
+// 此时把标签临时挂到时间视图所在的状态栏前景容器上（由 cover 分支强制白色），保证锁屏开关生效。
+static UIView *TEOverlayForegroundAncestor(UIView *clock) {
+    UIView *p = clock ? clock.superview : nil;
+    int n = 0;
+    UIView *fallback = p ?: clock;
+    while (p && n < 8) {
+        NSString *cls = NSStringFromClass([p class]) ?: @"";
+        if ([cls rangeOfString:@"StatusBarForeground"].location != NSNotFound ||
+            [cls rangeOfString:@"ForegroundView"].location != NSNotFound) {
+            return p;
+        }
+        p = p.superview;
+        n++;
+    }
+    return fallback;
+}
+
+static UIView *TEOverlayContainerForHost(TEStatusBarOverlayHost *host, BOOL cover) {
+    if (!host || !host->clock) return nil;
+    if (cover) return TEOverlayForegroundAncestor(host->clock) ?: host->clock;
+    return host->clock;
 }
 
 static void TEInstallStatusOverlayHooks(void) {
@@ -3584,13 +3629,13 @@ static void TEApplyOverlayLabelStyle(UILabel *label, UIColor *color, UIColor *sh
 
 static BOOL TEOverlayCoverSheetPresented(void);
 
-static void TERenderClockOverlayLabel(UILabel *label, UIView *clock, NSString *text,
+static void TERenderClockOverlayLabel(UILabel *label, UIView *container, NSString *text,
                                       CGPoint origin, CGFloat fontSize, int weightLevel,
                                       BOOL multiline, UIColor *color, UIColor *shadow, CGSize offset) {
-    if (!label || !clock) return;
-    if (label.superview != clock) [clock addSubview:label];
-    if (clock.clipsToBounds) clock.clipsToBounds = NO;
-    if (clock.layer.masksToBounds) clock.layer.masksToBounds = NO;
+    if (!label || !container) return;
+    if (label.superview != container) [container addSubview:label];
+    if (container.clipsToBounds) container.clipsToBounds = NO;
+    if (container.layer.masksToBounds) container.layer.masksToBounds = NO;
 
     UIFontWeight weight = TEWeightValueForLevel(weightLevel);
     label.font = [UIFont monospacedDigitSystemFontOfSize:fontSize weight:weight];
@@ -3606,16 +3651,16 @@ static void TERenderClockOverlayLabel(UILabel *label, UIView *clock, NSString *t
     CGRect wrect = TEClampedOverlayFrame(origin, CGSizeMake(MAX(12.0, labelW + 12.0), MAX(10.0, labelH + 4.0)));
     CGPoint screenPt = CGPointMake(wrect.origin.x + 6.0, wrect.origin.y + 2.0);
 
-    if (clock.window) {
-        CGRect clockScreen = [clock convertRect:clock.bounds toView:nil];
-        CGFloat bw = MAX(1.0, clock.bounds.size.width);
-        CGFloat bh = MAX(1.0, clock.bounds.size.height);
-        CGFloat sw = clockScreen.size.width / bw;
-        CGFloat sh = clockScreen.size.height / bh;
-        // 只在时间视图处于正常比例时换算本地坐标；过渡缩放期间保留原本地 frame，让系统动画自然带着走
-        if (clockScreen.size.width > 0.5 && clockScreen.size.height > 0.5 &&
+    if (container.window) {
+        CGRect containerScreen = [container convertRect:container.bounds toView:nil];
+        CGFloat bw = MAX(1.0, container.bounds.size.width);
+        CGFloat bh = MAX(1.0, container.bounds.size.height);
+        CGFloat sw = containerScreen.size.width / bw;
+        CGFloat sh = containerScreen.size.height / bh;
+        // 只在容器处于正常比例时换算本地坐标；过渡缩放期间保留原本地 frame，让系统动画自然带着走
+        if (containerScreen.size.width > 0.5 && containerScreen.size.height > 0.5 &&
             sw > 0.5 && sw < 2.0 && sh > 0.5 && sh < 2.0) {
-            CGPoint local = [clock convertPoint:screenPt fromView:nil];
+            CGPoint local = [container convertPoint:screenPt fromView:nil];
             if (fabs(local.x) < 5000.0 && fabs(local.y) < 5000.0) {
                 label.frame = CGRectMake(floor(local.x), floor(local.y), labelW, labelH);
             }
@@ -3623,7 +3668,7 @@ static void TERenderClockOverlayLabel(UILabel *label, UIView *clock, NSString *t
     }
 
     TEApplyOverlayLabelStyle(label, color, shadow, offset);
-    if (label.superview == clock) [clock bringSubviewToFront:label];
+    if (label.superview == container) [container bringSubviewToFront:label];
 }
 
 static void TERefreshOverlayStyleAndColor(void) {
@@ -3976,16 +4021,17 @@ static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics) {
         TEOverlayStyleForHost(host, cover, &color, &shadow, &offset);
         if (!color) color = cover ? [UIColor whiteColor] : (gTEStatusBarTimeTextColor ?: [UIColor whiteColor]);
 
+        UIView *container = TEOverlayContainerForHost(host, cover) ?: host->clock;
         if (netEnabled && netText) {
-            TERenderClockOverlayLabel(host->netLabel, host->clock, netText, netOrigin,
+            TERenderClockOverlayLabel(host->netLabel, container, netText, netOrigin,
                                       netSize, netWeight, netMulti, color, shadow, offset);
         }
         if (batEnabled && batText) {
-            TERenderClockOverlayLabel(host->batteryLabel, host->clock, batText, batOrigin,
+            TERenderClockOverlayLabel(host->batteryLabel, container, batText, batOrigin,
                                       batSize, batWeight, batMulti, color, shadow, offset);
         }
         if (chgEnabled && plugged && chgText) {
-            TERenderClockOverlayLabel(host->chargeLabel, host->clock, chgText, chgOrigin,
+            TERenderClockOverlayLabel(host->chargeLabel, container, chgText, chgOrigin,
                                       chgSize, chgWeight, NO, color, shadow, offset);
         }
     }
@@ -4020,6 +4066,12 @@ static void TECheckStatusBarChange(void) {
     if (hostCount < 3 && (vis <= 0.01 || fadingOut) && now - sLastEnsureScan > 0.15) {
         sLastEnsureScan = now;
         TEEnsureStatusBarOverlayHosts();
+    }
+
+    BOOL newCover = TEOverlayCoverSheetPresented();
+    if (newCover != gTECurrentCover) {
+        gTECurrentCover = newCover;
+        TEOverlayTick();
     }
 
     TERefreshOverlayStyleAndColor();
