@@ -5857,12 +5857,14 @@ static void TECommitStatusBarSignature(void) {
 // ===== 临时诊断：状态栏视图层级日志（定位原生隐藏逻辑，完成后移除） =====
 static NSMutableString *gTEDiagBuffer = nil;
 static void TEDiagFlush(void) {
+    return; // v2.7.40: 诊断上传/落盘全部停用（避免卡顿）
     if (!gTEDiagBuffer) return;
     CFPreferencesSetAppValue(CFSTR("dump"), (__bridge CFStringRef)gTEDiagBuffer,
                              CFSTR("com.chinapost.toneenhance.diag"));
     CFPreferencesAppSynchronize(CFSTR("com.chinapost.toneenhance.diag"));
 }
 static void TEDiagLog(NSString *fmt, ...) {
+    return; // v2.7.40: 诊断日志停用（避免卡顿）
     va_list ap;
     va_start(ap, fmt);
     NSString *s = [[NSString alloc] initWithFormat:fmt arguments:ap];
@@ -6093,85 +6095,6 @@ static void TEDiagTraceModernTick(void) {
     if ((sTraceTick % 2) == 0) TEDiagFlush();
 }
 
-// ===== v2.7.34 TEMP DIAG: 定位系统隐藏/恢复 Switcher 状态栏的调用来源 =====
-static NSString *TEDiagResolveFrame(void *addr) {
-    static NSMutableDictionary *sCache = nil;
-    if (!sCache) sCache = [[NSMutableDictionary alloc] init];
-    NSNumber *key = [NSNumber numberWithUnsignedLongLong:(unsigned long long)(uintptr_t)addr];
-    NSString *cached = [sCache objectForKey:key];
-    if (cached) return cached;
-    uintptr_t a = ((uintptr_t)addr) & 0x0000FFFFFFFFFFFFULL;
-    Dl_info info;
-    memset(&info, 0, sizeof(info));
-    dladdr(addr, &info);
-    NSString *img = @"?";
-    if (info.dli_fname) img = [[NSString stringWithUTF8String:info.dli_fname] lastPathComponent];
-    uintptr_t bestImp = 0;
-    NSString *bestDesc = nil;
-    unsigned int ncls = 0;
-    Class *classes = objc_copyClassList(&ncls);
-    if (classes) {
-        for (unsigned i = 0; i < ncls; i++) {
-            Class cls = classes[i];
-            for (int isMeta = 0; isMeta < 2; isMeta++) {
-                Class c = isMeta ? object_getClass(cls) : cls;
-                unsigned int nm = 0;
-                Method *ms = class_copyMethodList(c, &nm);
-                for (unsigned j = 0; j < nm; j++) {
-                    uintptr_t imp = ((uintptr_t)method_getImplementation(ms[j])) & 0x0000FFFFFFFFFFFFULL;
-                    if (imp && imp <= a && (a - imp) < 0x20000 && imp > bestImp) {
-                        bestImp = imp;
-                        bestDesc = [NSString stringWithFormat:@"%s[%s %s]", isMeta ? "+" : "-", class_getName(cls), sel_getName(method_getName(ms[j]))];
-                    }
-                }
-                if (ms) free(ms);
-            }
-        }
-        free(classes);
-    }
-    NSString *res = nil;
-    if (bestDesc && bestImp) {
-        res = [NSString stringWithFormat:@"%@{%@+0x%lx}", bestDesc, img, (unsigned long)(a - bestImp)];
-    } else if (info.dli_fbase) {
-        res = [NSString stringWithFormat:@"%@+0x%lx", img, (unsigned long)(a - (uintptr_t)info.dli_fbase)];
-    } else {
-        res = [NSString stringWithFormat:@"%@+0x%lx", img, (unsigned long)a];
-    }
-    [sCache setObject:res forKey:key];
-    return res;
-}
-
-static void TEDiagBacktrace(NSString *tag, NSString *extra) {
-    void *frames[22];
-    int n = backtrace(frames, 22);
-    NSMutableString *s = [NSMutableString string];
-    int shown = 0;
-    for (int i = 2; i < n && shown < 15; i++) {
-        if (shown > 0) [s appendString:@" <- "];
-        [s appendString:TEDiagResolveFrame(frames[i])];
-        shown++;
-    }
-    TEDiagLog(@"BT %@ %@ | %@", tag, extra ?: @"", s);
-    TEDiagFlush();
-}
-
-static void TESBDiagEvent(UIView *v, NSString *kind) {
-    static int sCount = 0;
-    static CFAbsoluteTime sLast = 0.0;
-    if (!v || sCount >= 80) return;
-    UIWindow *w = v.window;
-    NSString *wc = w ? (NSStringFromClass([w class]) ?: @"?") : @"nil";
-    if (w && [wc rangeOfString:@"SwitcherWindow"].location == NSNotFound) return;
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (now - sLast < 0.004) return;
-    sLast = now;
-    sCount++;
-    int cc = TEControlCenterPresented() ? 1 : 0;
-    int cov = TEOverlayCoverSheetPresented() ? 1 : 0;
-    TEDiagBacktrace(@"SBSET", [NSString stringWithFormat:@"%@ cls=%@ a=%.2f lo=%.2f h=%d win=%@ cc=%d cov=%d #%d",
-                               kind, NSStringFromClass([v class]) ?: @"?", v.alpha, v.layer.opacity, v.hidden ? 1 : 0, wc, cc, cov, sCount]);
-}
-
 static BOOL gTESuppressSwitcherModernAlpha = NO;
 
 static void TESBDiagSetAlphaHook(id self, SEL _cmd, CGFloat alpha) {
@@ -6187,16 +6110,8 @@ static void TESBDiagSetAlphaHook(id self, SEL _cmd, CGFloat alpha) {
     }
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, alpha);
-    if (alpha <= 0.02 || alpha >= 0.999) {
-        TESBDiagEvent((UIView *)self, [NSString stringWithFormat:@"setAlpha(%.2f)", alpha]);
-    }
 }
 
-static void TESBDiagSetHiddenHook(id self, SEL _cmd, BOOL hidden) {
-    IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, hidden);
-    if (hidden) TESBDiagEvent((UIView *)self, @"setHidden(YES)");
-}
 
 static void TEDiagDumpModernChain(UIView *modern, NSString *tag) {
     if (!modern) { TEDiagLog(@"CCCHAIN %@ modern=nil", tag); return; }
@@ -6236,9 +6151,8 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
     int ccNow = TEControlCenterPresented() ? 1 : 0;
     static int sLastCcSeen = -1;
     static int sChainDumped = 0;
-    static int sForcedOnce = 0;
     if (!ccNow) {
-        if (sLastCcSeen == 1) { sLastCcSeen = 0; sChainDumped = 0; sForcedOnce = 0; }
+        if (sLastCcSeen == 1) { sLastCcSeen = 0; sChainDumped = 0; }
         gTESuppressSwitcherModernAlpha = NO;
         return;
     }
@@ -6265,7 +6179,7 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
         sLastCcSeen = 1;
         TEDiagDumpModernChain(sForceModern, @"ccEnter");
     }
-    if (!sForcedOnce && sForceModern && sForceModern.alpha < 0.999) {
+    if (sForceModern && sForceModern.alpha < 0.999) {
         if (!sChainDumped) {
             sChainDumped = 1;
             TEDiagDumpModernChain(sForceModern, [NSString stringWithFormat:@"atHide(%.2f)", sForceModern.alpha]);
@@ -6276,7 +6190,6 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
             TEDiagLog(@"CCFORCE a=%.2f->1 win=%@", sForceModern.alpha, sForceModern.window ? (NSStringFromClass([sForceModern.window class]) ?: @"?") : @"nil");
             TEDiagFlush();
         }
-        sForcedOnce = 1;
         [UIView performWithoutAnimation:^{
             sForceModern.alpha = 1.0;
         }];
@@ -6417,11 +6330,8 @@ static void TEInstallStatusOverlayHooks(void) {
     // 由系统根视图 alpha 统一控制隐藏/恢复；这里只保留原生时钟隐藏所需的 setter hook。
     TEInstallStatusBarStringHooks();
     // v2.7.34 TEMP DIAG: Switcher 状态栏 alpha/hidden 调用栈
-    static const char *kDiagAlphaClasses[] = {"UIStatusBar_Modern", "_UIStatusBar", "_UIStatusBarForegroundView", "SBAppSwitcherPageView"};
-    for (size_t di = 0; di < sizeof(kDiagAlphaClasses) / sizeof(kDiagAlphaClasses[0]); di++) {
-        TEHookClassSelector(kDiagAlphaClasses[di], "setAlpha:", (IMP)TESBDiagSetAlphaHook);
-        TEHookClassSelector(kDiagAlphaClasses[di], "setHidden:", (IMP)TESBDiagSetHiddenHook);
-    }
+    // v2.7.40: 只保留 UIStatusBar_Modern setAlpha:（控制中心期间抑制隐藏）；其余诊断 hook 已移除
+    TEHookClassSelector("UIStatusBar_Modern", "setAlpha:", (IMP)TESBDiagSetAlphaHook);
 }
 
 static void TEStartStatusOverlayServices(void) {
