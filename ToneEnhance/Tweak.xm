@@ -41,6 +41,8 @@ static NSString * const kPageDotKey      = @"pageDotTapLock";
 static NSString * const kVibrationKey    = @"shotVibrationLevel";
 
 static void TEPrefsRefreshOverlaySettingsUI(id controller);
+static void TEPrefsWillDisplayCellHook(id self, SEL _cmd, UITableView *tableView,
+                                      UITableViewCell *cell, NSIndexPath *indexPath);
 static void TEInstallOverlayPrefActions(Class psListCls);
 
 #pragma mark - 偏好读取
@@ -1224,6 +1226,14 @@ static void TEInstallPreferencesHooks(void) {
     TEHookClassSelector("PSListController", "setPreferenceValue:specifier:", (IMP)TEPrefsSetPreferenceValueHook);
     TEHookClassSelector("PSListController", "viewWillAppear:", (IMP)TEPrefsViewWillAppearHook);
     TEHookClassSelector("PSListController", "viewDidLoad", (IMP)TEPrefsViewDidLoadHook);
+    SEL willDisplaySel = NSSelectorFromString(@"tableView:willDisplayCell:forRowAtIndexPath:");
+    if (psListCls) {
+        if (class_getInstanceMethod(psListCls, willDisplaySel)) {
+            TEHookMethodOnClass(psListCls, willDisplaySel, (IMP)TEPrefsWillDisplayCellHook);
+        } else {
+            class_addMethod(psListCls, willDisplaySel, (IMP)TEPrefsWillDisplayCellHook, "v@:@@@");
+        }
+    }
     if (psListCls) TEInstallOverlayPrefActions(psListCls);
 }
 
@@ -2676,9 +2686,9 @@ static CGSize TEPrefsEstimatedOverlaySize(TEStatusOverlayKind kind) {
         CGSize lunarSz = [@"冬月廿八" sizeWithAttributes:@{NSFontAttributeName: smallFont}];
         CGFloat bigH = ceil(bigFont.lineHeight);
         CGFloat smallH = ceil(smallFont.lineHeight);
-        CGFloat leftColW = MAX(ceil(bigSz.width), ceil(dateSz.width) + 2.0);
-        CGFloat rightColW = MAX(ceil(weekSz.width), ceil(lunarSz.width));
-        CGFloat w = leftColW + 10.0 + rightColW;
+        CGFloat topRowW = ceil(bigSz.width) + 2.0 + ceil(weekSz.width);
+        CGFloat bottomRowW = 2.0 + ceil(dateSz.width) + 2.0 + ceil(lunarSz.width);
+        CGFloat w = MAX(topRowW, bottomRowW);
         CGFloat h = bigH + smallH - 2.0;
         return CGSizeMake(MAX(12.0, w + 12.0), MAX(10.0, h + 4.0));
     }
@@ -2826,17 +2836,6 @@ static void TEPrefsGetKindPrefKeys(TEStatusOverlayKind kind, NSString **fontKey,
             *fontKey = kTimeOverlayFontSizeKey; *weightKey = kTimeOverlayWeightKey;
             *legacyBoldKey = kTimeOverlayBoldKey; *title = @"自定义时间"; *prefixKey = nil; break;
     }
-}
-
-static NSString *TEPrefsOverlaySummaryText(TEStatusOverlayKind kind) {
-    NSString *fontKey = nil, *weightKey = nil, *legacyBoldKey = nil, *title = nil, *prefixKey = nil;
-    TEPrefsGetKindPrefKeys(kind, &fontKey, &weightKey, &legacyBoldKey, &title, &prefixKey);
-    (void)title; (void)prefixKey;
-    double fontSize = TEOverlayFontSizePref(fontKey);
-    int weight = TEOverlayWeightPref(weightKey, legacyBoldKey);
-    CGPoint pos = TEClampPrefsPosition(kind, TEOverlaySavedOrigin(kind));
-    return [NSString stringWithFormat:@"当前：位置 X=%.0f Y=%.0f ｜ 粗细 %d/15（%@） ｜ 字号 %.0f pt。点下方“位置 / 字号 / 加粗”打开调节面板，调整后约 1 秒内生效。",
-                                      pos.x, pos.y, weight, TEWeightNameForLevel(weight), fontSize];
 }
 
 static void TEPrefsSetSpecifierProperty(id spec, id value, NSString *key) {
@@ -3215,6 +3214,502 @@ static void TEPrefsPresentStylePanel(id controller, TEStatusOverlayKind kind) {
     [panel release];
 }
 
+static void TERefreshInlineViewsFromView(UIView *view);
+
+static UILabel *TECreateInlineLabel(UIFont *font, UIColor *color, NSTextAlignment alignment) {
+    UILabel *l = [[[UILabel alloc] initWithFrame:CGRectZero] autorelease];
+    l.backgroundColor = [UIColor clearColor];
+    l.font = font;
+    l.textColor = color;
+    l.textAlignment = alignment;
+    l.numberOfLines = 1;
+    l.lineBreakMode = NSLineBreakByClipping;
+    return l;
+}
+
+static void TELayoutInlinePill(UIView *pill) {
+    if (!pill) return;
+    CGFloat pw = pill.bounds.size.width;
+    CGFloat ph = pill.bounds.size.height;
+    UIView *div = [pill viewWithTag:9001];
+    div.frame = CGRectMake(floor(pw * 0.5), 5.0, 0.5, MAX(1.0, ph - 10.0));
+    UIView *minus = [pill viewWithTag:9101];
+    UIView *plus = [pill viewWithTag:9102];
+    minus.frame = CGRectMake(0.0, 0.0, pw * 0.5, ph);
+    plus.frame = CGRectMake(pw * 0.5, 0.0, pw * 0.5, ph);
+}
+
+// 设置页直接内嵌的「位置 / 位移步长 / 四方向 / 字号 / 加粗」调节视图
+@interface TEOverlayInlineView : UIView {
+    TEStatusOverlayKind _kind;
+    UILabel *_posLabel;
+    UILabel *_stepValueLabel;
+    UILabel *_fontValueLabel;
+    UILabel *_weightValueLabel;
+    UIView *_stepPill;
+    UIView *_fontPill;
+    UIView *_weightPill;
+    UIButton *_stepMinusButton;
+    UIButton *_stepPlusButton;
+    UIButton *_fontMinusButton;
+    UIButton *_fontPlusButton;
+    UIButton *_weightMinusButton;
+    UIButton *_weightPlusButton;
+}
+- (id)initWithKind:(TEStatusOverlayKind)kind;
+- (void)refresh;
+@end
+
+@implementation TEOverlayInlineView
+
+- (UIView *)te_makePillMinusAction:(SEL)minusSel plusAction:(SEL)plusSel
+                        minusButton:(UIButton **)outMinus plusButton:(UIButton **)outPlus {
+    UIView *pill = [[[UIView alloc] initWithFrame:CGRectZero] autorelease];
+    pill.backgroundColor = [UIColor secondarySystemFillColor];
+    pill.layer.cornerRadius = 8.0;
+    pill.clipsToBounds = YES;
+
+    UIButton *minus = [UIButton buttonWithType:UIButtonTypeCustom];
+    minus.tag = 9101;
+    [minus setTitle:@"−" forState:UIControlStateNormal];
+    [minus setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
+    minus.titleLabel.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightRegular];
+    [minus addTarget:self action:minusSel forControlEvents:UIControlEventTouchUpInside];
+    [pill addSubview:minus];
+
+    UIView *divider = [[[UIView alloc] initWithFrame:CGRectZero] autorelease];
+    divider.backgroundColor = [UIColor separatorColor];
+    divider.tag = 9001;
+    [pill addSubview:divider];
+
+    UIButton *plus = [UIButton buttonWithType:UIButtonTypeCustom];
+    plus.tag = 9102;
+    [plus setTitle:@"+" forState:UIControlStateNormal];
+    [plus setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
+    plus.titleLabel.font = [UIFont systemFontOfSize:21.0 weight:UIFontWeightRegular];
+    [plus addTarget:self action:plusSel forControlEvents:UIControlEventTouchUpInside];
+    [pill addSubview:plus];
+
+    if (outMinus) *outMinus = minus;
+    if (outPlus) *outPlus = plus;
+    return pill;
+}
+
+- (UIButton *)te_makeArrowButton:(NSString *)title tag:(NSInteger)tag {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.tag = tag;
+    b.backgroundColor = [UIColor secondarySystemFillColor];
+    b.layer.cornerRadius = 8.0;
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightMedium];
+    [b addTarget:self action:@selector(te_arrowTapped:) forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (id)initWithKind:(TEStatusOverlayKind)kind {
+    self = [super initWithFrame:CGRectZero];
+    if (self) {
+        _kind = kind;
+        self.backgroundColor = [UIColor clearColor];
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+        UIColor *primary = [UIColor labelColor];
+        UIColor *secondary = [UIColor secondaryLabelColor];
+
+        _posLabel = [TECreateInlineLabel([UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold], primary, NSTextAlignmentLeft) retain];
+        _stepValueLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular], secondary, NSTextAlignmentRight) retain];
+        _fontValueLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular], secondary, NSTextAlignmentRight) retain];
+        _weightValueLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular], secondary, NSTextAlignmentRight) retain];
+        [self addSubview:_posLabel];
+        [self addSubview:_stepValueLabel];
+        [self addSubview:_fontValueLabel];
+        [self addSubview:_weightValueLabel];
+
+        _stepPill = [[self te_makePillMinusAction:@selector(te_stepMinus:) plusAction:@selector(te_stepPlus:)
+                                     minusButton:&_stepMinusButton plusButton:&_stepPlusButton] retain];
+        _fontPill = [[self te_makePillMinusAction:@selector(te_fontMinus:) plusAction:@selector(te_fontPlus:)
+                                     minusButton:&_fontMinusButton plusButton:&_fontPlusButton] retain];
+        _weightPill = [[self te_makePillMinusAction:@selector(te_weightMinus:) plusAction:@selector(te_weightPlus:)
+                                       minusButton:&_weightMinusButton plusButton:&_weightPlusButton] retain];
+        [self addSubview:_stepPill];
+        [self addSubview:_fontPill];
+        [self addSubview:_weightPill];
+
+        NSArray<NSString *> *titles = @[@"←", @"→", @"↑", @"↓"];
+        for (NSInteger i = 0; i < 4; i++) {
+            UIButton *b = [self te_makeArrowButton:titles[(NSUInteger)i] tag:201 + i];
+            [self addSubview:b];
+        }
+        [self refresh];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [_posLabel release];
+    [_stepValueLabel release];
+    [_fontValueLabel release];
+    [_weightValueLabel release];
+    [_stepPill release];
+    [_fontPill release];
+    [_weightPill release];
+    [super dealloc];
+}
+
+- (void)refresh {
+    NSString *fontKey = nil, *weightKey = nil, *legacyBoldKey = nil, *title = nil, *prefixKey = nil;
+    TEPrefsGetKindPrefKeys(_kind, &fontKey, &weightKey, &legacyBoldKey, &title, &prefixKey);
+    (void)title; (void)prefixKey;
+    double step = TEOverlayPositionStepPref();
+    double fontSize = TEOverlayFontSizePref(fontKey);
+    int weight = TEOverlayWeightPref(weightKey, legacyBoldKey);
+
+    _posLabel.text = TEPrefsPositionTitleForKind(_kind);
+    _stepValueLabel.text = [NSString stringWithFormat:@"%.0fpt位移", step];
+    _fontValueLabel.text = [NSString stringWithFormat:@"%.0fpt字号", fontSize];
+    _weightValueLabel.text = [NSString stringWithFormat:@"%d加粗", weight];
+
+    _stepMinusButton.enabled = step > kTEPositionStepMin;
+    _stepPlusButton.enabled = step < kTEPositionStepMax;
+    _fontMinusButton.enabled = fontSize > kTEFontSizeMin;
+    _fontPlusButton.enabled = fontSize < kTEFontSizeMax;
+    _weightMinusButton.enabled = weight > kTEWeightMin;
+    _weightPlusButton.enabled = weight < kTEWeightMax;
+    _stepMinusButton.alpha = _stepMinusButton.enabled ? 1.0 : 0.28;
+    _stepPlusButton.alpha = _stepPlusButton.enabled ? 1.0 : 0.28;
+    _fontMinusButton.alpha = _fontMinusButton.enabled ? 1.0 : 0.28;
+    _fontPlusButton.alpha = _fontPlusButton.enabled ? 1.0 : 0.28;
+    _weightMinusButton.alpha = _weightMinusButton.enabled ? 1.0 : 0.28;
+    _weightPlusButton.alpha = _weightPlusButton.enabled ? 1.0 : 0.28;
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    if (w < 160.0) return;
+    CGFloat left = 16.0;
+    CGFloat right = w - 16.0;
+
+    // 第 1 行：网速显示位置 Npt位移 −+
+    CGFloat pillW = 72.0, pillH = 28.0, valueW = 78.0;
+    _stepPill.frame = CGRectMake(right - pillW, 9.0, pillW, pillH);
+    _stepValueLabel.frame = CGRectMake(_stepPill.frame.origin.x - 4.0 - valueW, 8.0, valueW, 30.0);
+    _posLabel.frame = CGRectMake(left, 8.0, MAX(60.0, _stepValueLabel.frame.origin.x - 4.0 - left), 30.0);
+
+    // 第 2 行：← → ↑ ↓
+    CGFloat gap = 6.0;
+    CGFloat bw = floor((right - left - gap * 3.0) / 4.0);
+    for (NSInteger i = 0; i < 4; i++) {
+        UIView *b = [self viewWithTag:201 + i];
+        b.frame = CGRectMake(left + i * (bw + gap), 45.0, bw, 32.0);
+    }
+
+    // 第 3 行：Npt字号 −+   N加粗 −+
+    CGFloat labelW = 74.0, smallPillW = 64.0, pairGap = 4.0, groupGap = 16.0;
+    CGFloat total = labelW + pairGap + smallPillW + groupGap + labelW + pairGap + smallPillW;
+    CGFloat gx = MAX(left, floor((w - total) * 0.5));
+    _fontValueLabel.frame = CGRectMake(gx, 86.0, labelW, 28.0);
+    _fontPill.frame = CGRectMake(gx + labelW + pairGap, 86.0, smallPillW, 28.0);
+    CGFloat wx = gx + labelW + pairGap + smallPillW + groupGap;
+    _weightValueLabel.frame = CGRectMake(wx, 86.0, labelW, 28.0);
+    _weightPill.frame = CGRectMake(wx + labelW + pairGap, 86.0, smallPillW, 28.0);
+
+    TELayoutInlinePill(_stepPill);
+    TELayoutInlinePill(_fontPill);
+    TELayoutInlinePill(_weightPill);
+}
+
+- (void)te_stepMinus:(UIButton *)sender { (void)sender; TEPrefsChangeMoveStep(-1.0); TEPostOverlayPrefsChanged(); TERefreshInlineViewsFromView(self); }
+- (void)te_stepPlus:(UIButton *)sender { (void)sender; TEPrefsChangeMoveStep(1.0); TEPostOverlayPrefsChanged(); TERefreshInlineViewsFromView(self); }
+
+- (void)te_fontMinus:(UIButton *)sender {
+    (void)sender;
+    NSString *fontKey = nil, *weightKey = nil, *legacyBoldKey = nil, *title = nil, *prefixKey = nil;
+    TEPrefsGetKindPrefKeys(_kind, &fontKey, &weightKey, &legacyBoldKey, &title, &prefixKey);
+    TEPrefsChangeFontSize(fontKey, -1.0);
+    TEPostOverlayPrefsChanged();
+    TERefreshInlineViewsFromView(self);
+}
+
+- (void)te_fontPlus:(UIButton *)sender {
+    (void)sender;
+    NSString *fontKey = nil, *weightKey = nil, *legacyBoldKey = nil, *title = nil, *prefixKey = nil;
+    TEPrefsGetKindPrefKeys(_kind, &fontKey, &weightKey, &legacyBoldKey, &title, &prefixKey);
+    TEPrefsChangeFontSize(fontKey, 1.0);
+    TEPostOverlayPrefsChanged();
+    TERefreshInlineViewsFromView(self);
+}
+
+- (void)te_weightMinus:(UIButton *)sender {
+    (void)sender;
+    NSString *fontKey = nil, *weightKey = nil, *legacyBoldKey = nil, *title = nil, *prefixKey = nil;
+    TEPrefsGetKindPrefKeys(_kind, &fontKey, &weightKey, &legacyBoldKey, &title, &prefixKey);
+    TEPrefsChangeWeight(weightKey, legacyBoldKey, -1);
+    TEPostOverlayPrefsChanged();
+    TERefreshInlineViewsFromView(self);
+}
+
+- (void)te_weightPlus:(UIButton *)sender {
+    (void)sender;
+    NSString *fontKey = nil, *weightKey = nil, *legacyBoldKey = nil, *title = nil, *prefixKey = nil;
+    TEPrefsGetKindPrefKeys(_kind, &fontKey, &weightKey, &legacyBoldKey, &title, &prefixKey);
+    TEPrefsChangeWeight(weightKey, legacyBoldKey, 1);
+    TEPostOverlayPrefsChanged();
+    TERefreshInlineViewsFromView(self);
+}
+
+- (void)te_arrowTapped:(UIButton *)sender {
+    double step = TEOverlayPositionStepPref();
+    switch (sender.tag) {
+        case 201: TEPrefsChangePosition(_kind, -step, 0.0); break;
+        case 202: TEPrefsChangePosition(_kind, step, 0.0); break;
+        case 203: TEPrefsChangePosition(_kind, 0.0, -step); break;
+        case 204: TEPrefsChangePosition(_kind, 0.0, step); break;
+        default: break;
+    }
+    TEPostOverlayPrefsChanged();
+}
+@end
+
+// 设置页直接内嵌的前缀输入行：自适应标签 + 输入框，不弹窗
+@interface TEOverlayPrefixInlineView : UIView {
+    TEStatusOverlayKind _kind;
+    NSString *_prefKey;
+    NSString *_defaultValue;
+    UILabel *_titleLabel;
+    UITextField *_field;
+}
+- (id)initWithKind:(TEStatusOverlayKind)kind;
+- (void)refresh;
+@end
+
+@implementation TEOverlayPrefixInlineView
+
+- (id)initWithKind:(TEStatusOverlayKind)kind {
+    self = [super initWithFrame:CGRectZero];
+    if (self) {
+        _kind = kind;
+        NSString *title = @"";
+        if (kind == TEStatusOverlayKindNetwork) {
+            _prefKey = [kNetPrefixKey copy];
+            _defaultValue = [@"↑,↓" copy];
+            title = @"网速前缀标识：";
+        } else if (kind == TEStatusOverlayKindBattery) {
+            _prefKey = [kBatteryPrefixKey copy];
+            _defaultValue = [@"温度,电流" copy];
+            title = @"电池前缀标识：";
+        } else {
+            _prefKey = [kChargePowerPrefixKey copy];
+            _defaultValue = [@"充电" copy];
+            title = @"充电前缀标识：";
+        }
+        self.backgroundColor = [UIColor clearColor];
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+        _titleLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular],
+                                           [UIColor secondaryLabelColor], NSTextAlignmentLeft) retain];
+        _titleLabel.text = title;
+        [self addSubview:_titleLabel];
+
+        _field = [[UITextField alloc] initWithFrame:CGRectZero];
+        _field.backgroundColor = [UIColor secondarySystemFillColor];
+        _field.textColor = [UIColor labelColor];
+        _field.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular];
+        _field.borderStyle = UITextBorderStyleNone;
+        _field.layer.cornerRadius = 8.0;
+        _field.clipsToBounds = YES;
+        _field.clearButtonMode = UITextFieldViewModeWhileEditing;
+        _field.autocorrectionType = UITextAutocorrectionTypeNo;
+        _field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        _field.spellCheckingType = UITextSpellCheckingTypeNo;
+        _field.returnKeyType = UIReturnKeyDone;
+        _field.placeholder = _defaultValue;
+        UIView *pad = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, 8.0, 30.0)];
+        _field.leftView = pad;
+        _field.leftViewMode = UITextFieldViewModeAlways;
+        [pad release];
+        [_field addTarget:self action:@selector(te_editingChanged:) forControlEvents:UIControlEventEditingChanged];
+        [_field addTarget:self action:@selector(te_editingDone:) forControlEvents:UIControlEventEditingDidEndOnExit];
+        [self addSubview:_field];
+        [self refresh];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [_prefKey release];
+    [_defaultValue release];
+    [_titleLabel release];
+    [_field release];
+    [super dealloc];
+}
+
+- (void)refresh {
+    if (![_field isFirstResponder]) {
+        _field.text = TEPrefString(_prefKey, _defaultValue);
+    }
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    if (w < 120.0) return;
+    UIFont *font = _titleLabel.font;
+    CGSize ts = [_titleLabel.text sizeWithAttributes:@{NSFontAttributeName: font}];
+    CGFloat titleW = ceil(ts.width);
+    _titleLabel.frame = CGRectMake(16.0, 8.0, titleW, 30.0);
+    CGFloat fx = 16.0 + titleW + 2.0;
+    CGFloat fw = MAX(80.0, w - fx - 16.0);
+    _field.frame = CGRectMake(fx, 7.0, fw, 32.0);
+}
+
+- (void)te_editingChanged:(UITextField *)sender {
+    TESetPrefString(_prefKey, sender.text ?: @"");
+    TEPostOverlayPrefsChanged();
+}
+
+- (void)te_editingDone:(UITextField *)sender {
+    [sender resignFirstResponder];
+}
+@end
+
+static int TEPrefsInlineKindForKey(NSString *key) {
+    if (![key isKindOfClass:[NSString class]]) return -1;
+    if ([key isEqualToString:@"te_netStyleInline"] || [key isEqualToString:@"te_netPrefixInline"]) return (int)TEStatusOverlayKindNetwork;
+    if ([key isEqualToString:@"te_battStyleInline"] || [key isEqualToString:@"te_battPrefixInline"]) return (int)TEStatusOverlayKindBattery;
+    if ([key isEqualToString:@"te_chargeStyleInline"] || [key isEqualToString:@"te_chargePrefixInline"]) return (int)TEStatusOverlayKindCharge;
+    if ([key isEqualToString:@"te_timeStyleInline"]) return (int)TEStatusOverlayKindTime;
+    return -1;
+}
+
+static BOOL TEPrefsCellKeyIsStyle(NSString *key) {
+    return [key hasSuffix:@"StyleInline"];
+}
+
+static id TEPrefsSpecifierPropertyValue(id spec, NSString *key) {
+    if (!spec || !key) return nil;
+    SEL propSel = NSSelectorFromString(@"propertyForKey:");
+    if (![spec respondsToSelector:propSel]) return nil;
+    return ((id (*)(id, SEL, id))objc_msgSend)(spec, propSel, key);
+}
+
+static id TEPrefsCellSpecifier(id cell) {
+    if (!cell) return nil;
+    SEL specSel = NSSelectorFromString(@"specifier");
+    if ([cell respondsToSelector:specSel]) {
+        id s = ((id (*)(id, SEL))objc_msgSend)(cell, specSel);
+        if (s) return s;
+    }
+    @try {
+        return [cell valueForKey:@"specifier"];
+    } @catch (NSException *e) {
+        return nil;
+    }
+}
+
+static void TEPrefsResetInlineCell(UITableViewCell *cell) {
+    if (!cell) return;
+    UIView *v1 = [cell.contentView viewWithTag:8801];
+    UIView *v2 = [cell.contentView viewWithTag:8802];
+    if (!v1 && !v2) return;
+    [v1 removeFromSuperview];
+    [v2 removeFromSuperview];
+    if ([cell respondsToSelector:@selector(textLabel)]) cell.textLabel.hidden = NO;
+    if ([cell respondsToSelector:@selector(detailTextLabel)]) cell.detailTextLabel.hidden = NO;
+}
+
+static void TEPrefsAttachInlineViewToCell(UITableViewCell *cell, NSString *key) {
+    if (!cell || ![key isKindOfClass:[NSString class]]) return;
+    int kindInt = TEPrefsInlineKindForKey(key);
+    if (kindInt < 0) return;
+    TEStatusOverlayKind kind = (TEStatusOverlayKind)kindInt;
+    BOOL isStyle = TEPrefsCellKeyIsStyle(key);
+
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.accessoryView = nil;
+    if ([cell respondsToSelector:@selector(textLabel)]) {
+        cell.textLabel.hidden = YES;
+        cell.textLabel.text = @"";
+    }
+    if ([cell respondsToSelector:@selector(detailTextLabel)]) cell.detailTextLabel.hidden = YES;
+
+    NSInteger wantedTag = isStyle ? 8801 : 8802;
+    NSInteger otherTag = isStyle ? 8802 : 8801;
+    UIView *other = [cell.contentView viewWithTag:otherTag];
+    if (other) [other removeFromSuperview];
+
+    UIView *v = [cell.contentView viewWithTag:wantedTag];
+    if (!v) {
+        if (isStyle) {
+            v = [[TEOverlayInlineView alloc] initWithKind:kind];
+        } else {
+            v = [[TEOverlayPrefixInlineView alloc] initWithKind:kind];
+        }
+        v.tag = wantedTag;
+        v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        v.frame = cell.contentView.bounds;
+        [cell.contentView addSubview:v];
+        [v release];
+    } else {
+        if (isStyle) [(TEOverlayInlineView *)v refresh];
+        else [(TEOverlayPrefixInlineView *)v refresh];
+    }
+    v.frame = cell.contentView.bounds;
+}
+
+static void TERefreshInlineViewsFromView(UIView *view) {
+    UIView *root = view;
+    while (root && ![root isKindOfClass:[UITableView class]]) root = root.superview;
+    if (![root isKindOfClass:[UITableView class]]) return;
+    for (UITableViewCell *cell in ((UITableView *)root).visibleCells) {
+        UIView *sv = [cell.contentView viewWithTag:8801];
+        if ([sv isKindOfClass:[TEOverlayInlineView class]]) [(TEOverlayInlineView *)sv refresh];
+        UIView *pv = [cell.contentView viewWithTag:8802];
+        if ([pv isKindOfClass:[TEOverlayPrefixInlineView class]]) [(TEOverlayPrefixInlineView *)pv refresh];
+    }
+}
+
+static void TEPrefsWillDisplayCellHook(id self, SEL _cmd, UITableView *tableView,
+                                      UITableViewCell *cell, NSIndexPath *indexPath) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, UITableView *, UITableViewCell *, NSIndexPath *))orig)(self, _cmd, tableView, cell, indexPath);
+    if (![cell isKindOfClass:[UITableViewCell class]]) return;
+    id spec = TEPrefsCellSpecifier(cell);
+    id keyObj = TEPrefsSpecifierPropertyValue(spec, @"key");
+    NSString *key = [keyObj isKindOfClass:[NSString class]] ? (NSString *)keyObj : nil;
+    if (key && TEPrefsInlineKindForKey(key) >= 0) {
+        TEPrefsAttachInlineViewToCell(cell, key);
+    } else {
+        TEPrefsResetInlineCell(cell);
+    }
+}
+
+static void TEPrefsPickOverlayLayout(id controller, NSString *key, NSString *title) {
+    if (![controller isKindOfClass:[UIViewController class]]) return;
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:title
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    int cur = TEPrefInt(key, 0);
+    NSArray<NSString *> *titles = @[@"上下两行显示", @"同排一行显示"];
+    for (NSInteger i = 0; i < titles.count; i++) {
+        int value = (int)i;
+        BOOL selected = (cur == value);
+        NSString *actionTitle = selected ? [NSString stringWithFormat:@"✓ %@", titles[(NSUInteger)i]] : titles[(NSUInteger)i];
+        [sheet addAction:[UIAlertAction actionWithTitle:actionTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            (void)action;
+            TESetPrefDouble(key, (double)value);
+            TEPostOverlayPrefsChanged();
+            TEPrefsRefreshOverlaySettingsUI(controller);
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [((UIViewController *)controller) presentViewController:sheet animated:YES completion:nil];
+}
+
 static void TEPrefsOverlayButtonAction(id self, SEL _cmd) {
     NSString *name = NSStringFromSelector(_cmd);
     id controller = self;
@@ -3276,6 +3771,12 @@ static void TEPrefsOverlayButtonAction(id self, SEL _cmd) {
     } else if ([name isEqualToString:@"te_timeStyleEdit"]) {
         TEPrefsPresentStylePanel(controller, TEStatusOverlayKindTime);
         return;
+    } else if ([name isEqualToString:@"te_netLayoutPick"]) {
+        TEPrefsPickOverlayLayout(controller, kNetSpeedLayoutKey, @"网速显示方式");
+        return;
+    } else if ([name isEqualToString:@"te_battLayoutPick"]) {
+        TEPrefsPickOverlayLayout(controller, kBatteryInfoLayoutKey, @"温度电流显示方式");
+        return;
     } else {
         handled = NO;
     }
@@ -3302,7 +3803,7 @@ static void TEInstallOverlayPrefActions(Class psListCls) {
         "te_netPrefixEdit", "te_netStyleEdit",
         "te_battFontMinus", "te_battFontPlus", "te_battWeightMinus", "te_battWeightPlus",
         "te_battPosLeft", "te_battPosRight", "te_battPosUp", "te_battPosDown",
-        "te_battPrefixEdit", "te_battStyleEdit",
+        "te_battPrefixEdit", "te_battStyleEdit", "te_netLayoutPick", "te_battLayoutPick",
         "te_chargeFontMinus", "te_chargeFontPlus", "te_chargeWeightMinus", "te_chargeWeightPlus",
         "te_chargePosLeft", "te_chargePosRight", "te_chargePosUp", "te_chargePosDown",
         "te_chargePrefixEdit", "te_chargeStyleEdit",
@@ -3388,49 +3889,35 @@ static void TEPrefsRefreshOverlaySettingsUI(id controller) {
     for (id spec in specs) {
         SEL propSel = NSSelectorFromString(@"propertyForKey:");
         if (![spec respondsToSelector:propSel]) continue;
+
+        id keyObj = ((id (*)(id, SEL, id))objc_msgSend)(spec, propSel, @"key");
+        NSString *key = [keyObj isKindOfClass:[NSString class]] ? (NSString *)keyObj : nil;
+        if (key && TEPrefsInlineKindForKey(key) >= 0) {
+            BOOL isStyle = TEPrefsCellKeyIsStyle(key);
+            TEPrefsSetSpecifierProperty(spec, @(isStyle ? 132.0 : 48.0), @"height");
+            continue;
+        }
+
         id labelObj = ((id (*)(id, SEL, id))objc_msgSend)(spec, propSel, @"label");
         NSString *action = TEPrefsSpecifierActionName(spec);
         NSString *labelText = [labelObj isKindOfClass:[NSString class]] ? (NSString *)labelObj : nil;
-
-        if (labelText) {
-            NSString *label = labelText;
-            TEStatusOverlayKind kind;
-            if (TEPrefsLabelIsOverlayGroup(label, &kind)) {
-                TEPrefsSetSpecifierProperty(spec, TEPrefsOverlaySummaryText(kind), @"footerText");
-                if (viewLoaded) TEPrefsReloadSpecifier(controller, spec);
-                continue;
-            }
-            if (action.length == 0) {
-                if ([label hasPrefix:@"网速前缀标识："]) action = @"te_netPrefixEdit";
-                else if ([label hasPrefix:@"电池前缀标识："]) action = @"te_battPrefixEdit";
-                else if ([label hasPrefix:@"充电前缀标识："]) action = @"te_chargePrefixEdit";
-            }
+        if (labelText && TEPrefsLabelIsOverlayGroup(labelText, NULL)) {
+            // 不再显示“当前：位置/字号/加粗”的摘要 footer。
+            TEPrefsSetSpecifierProperty(spec, @"", @"footerText");
+            continue;
         }
+        if (action.length == 0) continue;
 
-        if (action.length > 0) {
-            NSString *newLabel = nil;
-            if ([action isEqualToString:@"te_netPrefixEdit"]) {
-                NSString *raw = TEPrefixTrim(TEPrefString(kNetPrefixKey, @"↑,↓"));
-                newLabel = raw.length > 0
-                    ? [NSString stringWithFormat:@"网速前缀标识：%@", raw]
-                    : @"网速前缀标识：以英文逗号 , 分割上下行前缀（留空时显示此说明，如 ↑,↓）";
-            } else if ([action isEqualToString:@"te_battPrefixEdit"]) {
-                NSString *raw = TEPrefixTrim(TEPrefString(kBatteryPrefixKey, @"温度,电流"));
-                newLabel = raw.length > 0
-                    ? [NSString stringWithFormat:@"电池前缀标识：%@", raw]
-                    : @"电池前缀标识：以英文逗号 , 分割温度/电流前缀（留空时显示此说明，如 温度,电流）";
-            } else if ([action isEqualToString:@"te_chargePrefixEdit"]) {
-                NSString *raw = TEPrefixTrim(TEPrefString(kChargePowerPrefixKey, @"充电"));
-                newLabel = raw.length > 0
-                    ? [NSString stringWithFormat:@"充电前缀标识：%@", raw]
-                    : @"充电前缀标识：自定义充电时显示的前缀（留空时显示此说明）";
-            } else if ([action isEqualToString:@"te_netStyleEdit"] ||
-                       [action isEqualToString:@"te_battStyleEdit"] ||
-                       [action isEqualToString:@"te_chargeStyleEdit"] ||
-                       [action isEqualToString:@"te_timeStyleEdit"]) {
-                newLabel = @"位置 / 字号 / 加粗（点此打开调节面板）";
-            }
-            if (newLabel) {
+        NSString *newLabel = nil;
+        if ([action isEqualToString:@"te_netLayoutPick"]) {
+            int layout = TEPrefInt(kNetSpeedLayoutKey, 0);
+            newLabel = [NSString stringWithFormat:@"网速显示方式：%@", layout == 0 ? @"上下两行显示" : @"同排一行显示"];
+        } else if ([action isEqualToString:@"te_battLayoutPick"]) {
+            int layout = TEPrefInt(kBatteryInfoLayoutKey, 0);
+            newLabel = [NSString stringWithFormat:@"温度电流显示方式：%@", layout == 0 ? @"上下两行显示" : @"同排一行显示"];
+        }
+        if (newLabel) {
+            if (![labelText isEqualToString:newLabel]) {
                 TEPrefsSetSpecifierLabel(spec, newLabel);
                 if (viewLoaded) TEPrefsReloadSpecifier(controller, spec);
             }
@@ -4475,11 +4962,29 @@ static void TEApplyOverlayLabelStyle(UILabel *label, UIColor *color, UIColor *sh
     }
 }
 
+static UIView *TEFindViewClassContains(UIView *v, NSString *needle, int depth) {
+    if (!v || !needle || depth > 16) return nil;
+    NSString *cls = NSStringFromClass([v class]) ?: @"";
+    if ([cls rangeOfString:needle].location != NSNotFound) return v;
+    if (v == gTEOverlayContentView) return nil;
+    for (UIView *sub in v.subviews) {
+        UIView *found = TEFindViewClassContains(sub, needle, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static UIView *TEFindStatusBarForegroundView(UIView *root) {
+    if (!root) return nil;
+    UIView *fg = TEFindViewClassContains(root, @"ForegroundView", 0);
+    return fg ?: root;
+}
+
 static UIView *TEFindStatusBarModernRecursive(UIView *v, int depth) {
     if (!v || depth > 12) return nil;
     NSString *cls = NSStringFromClass([v class]) ?: @"";
     if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) {
-        if (!v.hidden && v.alpha > 0.5) return v;
+        if (!v.hidden && v.alpha > 0.05) return v;
         return nil;
     }
     if (v == gTEOverlayContentView) return nil;
@@ -4490,17 +4995,32 @@ static UIView *TEFindStatusBarModernRecursive(UIView *v, int depth) {
     return nil;
 }
 
-static BOOL TEViewTreeActuallyVisible(UIView *view) {
+static BOOL TEStatusBarViewChainVisible(UIView *view) {
     if (!view) return NO;
     UIWindow *win = view.window;
-    if (!win || win.hidden || win.alpha <= 0.01) return NO;
-    for (UIView *v = view; v; v = v.superview) {
+    if (!win || win.alpha <= 0.01) return NO;
+    // 注意：SceneLayout 窗口的 hidden 标志在 App 前台也可能为 1，
+    // 但内部 Modern/ForegroundView 实际由系统合成显示，因此这里只检查到 Modern 层。
+    for (UIView *v = view; v && v != win; v = v.superview) {
         if (v.hidden || v.alpha <= 0.01) return NO;
     }
     return YES;
 }
 
+static BOOL TEStatusBarHostStillUsable(UIView *host) {
+    if (!host || !host.window) return NO;
+    if (!gTEOverlayContentView || gTEOverlayContentView.superview != host) return NO;
+    UIView *modern = host;
+    for (UIView *v = host; v; v = v.superview) {
+        NSString *c = NSStringFromClass([v class]) ?: @"";
+        if ([c rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) { modern = v; break; }
+    }
+    return TEStatusBarViewChainVisible(modern);
+}
+
 static UIView *TEResolveStatusBarHostView(void) {
+    if (TEStatusBarHostStillUsable(gTEStatusBarHostView)) return gTEStatusBarHostView;
+
     UIView *statusBarWindowModern = nil;
     UIView *sceneLayoutModern = nil;
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
@@ -4508,21 +5028,23 @@ static UIView *TEResolveStatusBarHostView(void) {
         if (w == gTEFloatingOverlayWindow) continue;
         NSString *wcls = NSStringFromClass([w class]) ?: @"";
         if ([wcls rangeOfString:@"Switcher"].location != NSNotFound) continue;
+        if ([wcls rangeOfString:@"CoverSheet"].location != NSNotFound ||
+            [wcls rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
         BOOL isStatusBarWindow = ([wcls rangeOfString:@"StatusBarWindow"].location != NSNotFound);
         BOOL isSceneLayoutWindow = ([wcls rangeOfString:@"SceneLayout"].location != NSNotFound);
         if (!isStatusBarWindow && !isSceneLayoutWindow) continue;
         UIView *modern = TEFindStatusBarModernRecursive(w, 0);
         if (!modern) continue;
-        if (isStatusBarWindow) {
-            statusBarWindowModern = modern;
-        } else if (isSceneLayoutWindow) {
-            sceneLayoutModern = modern;
-        }
+        if (isStatusBarWindow) statusBarWindowModern = modern;
+        else if (isSceneLayoutWindow) sceneLayoutModern = modern;
     }
-    // 桌面 / SpringBoard 前台优先使用真正可见的 UIStatusBarWindow Modern；
-    // App 前台时该 Modern alpha 变 0，SceneLayout 若不可见则退回独立悬浮窗，避免整体消失。
-    if (statusBarWindowModern && TEViewTreeActuallyVisible(statusBarWindowModern)) return statusBarWindowModern;
-    if (sceneLayoutModern && TEViewTreeActuallyVisible(sceneLayoutModern)) return sceneLayoutModern;
+    // 桌面优先 UIStatusBarWindow；App 前台时该窗口 Modern alpha 为 0，改用 SceneLayout 的 Modern。
+    if (statusBarWindowModern && TEStatusBarViewChainVisible(statusBarWindowModern)) {
+        return TEFindStatusBarForegroundView(statusBarWindowModern);
+    }
+    if (sceneLayoutModern && TEStatusBarViewChainVisible(sceneLayoutModern)) {
+        return TEFindStatusBarForegroundView(sceneLayoutModern);
+    }
     return nil;
 }
 
@@ -4545,14 +5067,64 @@ static void TEAttachOverlayContentToStatusBarHost(UIView *host) {
         [gTEStatusBarHostView release];
         gTEStatusBarHostView = host;
     }
+    CGSize screen = TEOverlayScreenSize();
+    // 把屏幕坐标 (0,0) 换算到宿主坐标系；SceneLayout 外层有方向转换包装视图，
+    // 不能简单假设宿主的原点就是屏幕左上角。
+    CGPoint originInHost = host.window ? [host convertPoint:CGPointZero fromView:nil] : CGPointZero;
+    CGRect desired = CGRectMake(originInHost.x, originInHost.y, screen.width, screen.height);
     if (gTEOverlayContentView.superview != host) {
         [gTEOverlayContentView removeFromSuperview];
-        CGSize screen = TEOverlayScreenSize();
-        gTEOverlayContentView.frame = CGRectMake(0.0, 0.0, screen.width, screen.height);
         gTEOverlayContentView.autoresizingMask = UIViewAutoresizingNone;
         [host addSubview:gTEOverlayContentView];
     }
-    if (host.clipsToBounds) host.clipsToBounds = NO;
+    if (!CGRectEqualToRect(gTEOverlayContentView.frame, desired)) {
+        gTEOverlayContentView.frame = desired;
+    }
+    if ([host.subviews lastObject] != gTEOverlayContentView) {
+        [host bringSubviewToFront:gTEOverlayContentView];
+    }
+    for (UIView *v = host; v && v != host.window; v = v.superview) {
+        if (v.clipsToBounds && v.bounds.size.height < 120.0) v.clipsToBounds = NO;
+    }
+}
+
+static BOOL gTEAdoptingStatusBar = NO;
+
+static void TEAdoptStatusBarRoot(UIView *root) {
+    if (gTEAdoptingStatusBar || !root || !gTEOverlayContentView) return;
+    if (![NSThread isMainThread]) return;
+    UIWindow *win = root.window;
+    if (!win) return;
+    if (gTEFloatingOverlayWindow && win == gTEFloatingOverlayWindow) return;
+    NSString *wcls = NSStringFromClass([win class]) ?: @"";
+    if ([wcls rangeOfString:@"Switcher"].location != NSNotFound ||
+        [wcls rangeOfString:@"CoverSheet"].location != NSNotFound ||
+        [wcls rangeOfString:@"ControlCenter"].location != NSNotFound) return;
+    if (root.hidden || root.alpha <= 0.02) return;
+    if (root.bounds.size.width < 150.0 || root.bounds.size.height < 5.0) return;
+
+    UIView *modern = root;
+    for (UIView *v = root; v; v = v.superview) {
+        NSString *c = NSStringFromClass([v class]) ?: @"";
+        if ([c rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) { modern = v; break; }
+    }
+    if (modern && (modern.hidden || modern.alpha <= 0.02)) return;
+
+    UIView *fg = TEFindStatusBarForegroundView(root);
+    if (!fg) return;
+
+    gTEAdoptingStatusBar = YES;
+    TEAttachOverlayContentToStatusBarHost(fg);
+    if (gTEFloatingOverlayWindow) {
+        if (!gTEFloatingOverlayWindow.hidden) gTEFloatingOverlayWindow.hidden = YES;
+        if (gTEFloatingOverlayWindow.alpha != 0.0) gTEFloatingOverlayWindow.alpha = 0.0;
+    }
+    if (gTEOverlayContentView) {
+        BOOL any = (gTENetFeatureEnabled || gTEBatteryFeatureEnabled ||
+                    gTEChargeFeatureEnabled || gTETimeFeatureEnabled);
+        gTEOverlayContentView.hidden = !any;
+    }
+    gTEAdoptingStatusBar = NO;
 }
 
 static void TEEnsureFloatingOverlayWindow(void) {
@@ -4762,11 +5334,12 @@ static void TERenderTimeLabels(CGPoint origin, UIColor *color, UIColor *shadow, 
     CGFloat lunarW = ceil(lunarSz.width);
 
     // 左下新历首字对齐左上时间首字；右下农历末字对齐右上“周N”的右边缘。
+    // 不再使用固定 10px 列间距，避免时间块过宽压到网速位置。
     const CGFloat leftPad = 2.0;
-    const CGFloat colGap = 10.0;
-    CGFloat leftColW = MAX(bigW, dateW + leftPad);
-    CGFloat rightColW = MAX(weekW, lunarW);
-    CGFloat totalW = leftColW + colGap + rightColW;
+    const CGFloat rowGap = 2.0;
+    CGFloat topRowW = bigW + rowGap + weekW;
+    CGFloat bottomRowW = leftPad + dateW + rowGap + lunarW;
+    CGFloat totalW = MAX(topRowW, bottomRowW);
     CGFloat totalH = bigH + dateH - 2.0;
     CGRect wrect = TEClampedOverlayFrame(origin, CGSizeMake(MAX(12.0, totalW + 12.0), MAX(10.0, totalH + 4.0)));
     CGRect crect = CGRectMake(wrect.origin.x + 6.0, wrect.origin.y + 2.0, totalW, totalH);
@@ -4777,9 +5350,9 @@ static void TERenderTimeLabels(CGPoint origin, UIColor *color, UIColor *shadow, 
     gTETimeWeekLabel.textAlignment = NSTextAlignmentRight;
     gTETimeLunarLabel.textAlignment = NSTextAlignmentRight;
     gTETimeBigLabel.frame = CGRectMake(0.0, 0.0, bigW, bigH);
-    gTETimeWeekLabel.frame = CGRectMake(leftColW + colGap, bigH - ceil(weekSz.height) - 2.0, rightColW, ceil(weekSz.height));
+    gTETimeWeekLabel.frame = CGRectMake(totalW - weekW, bigH - ceil(weekSz.height) - 2.0, weekW, ceil(weekSz.height));
     gTETimeDateLabel.frame = CGRectMake(leftPad, bigH - 2.0, dateW, dateH);
-    gTETimeLunarLabel.frame = CGRectMake(leftColW + colGap, bigH - 2.0, rightColW, dateH);
+    gTETimeLunarLabel.frame = CGRectMake(totalW - lunarW, bigH - 2.0, lunarW, dateH);
 
     TEApplyOverlayLabelStyle(gTETimeBigLabel, color, shadow, offset);
     TEApplyOverlayLabelStyle(gTETimeWeekLabel, color, shadow, offset);
@@ -4886,7 +5459,9 @@ static void TERefreshOverlayVisibilityAndStyle(void) {
         TEAttachOverlayContentToStatusBarHost(host);
         if (!gTEFloatingOverlayWindow.hidden) gTEFloatingOverlayWindow.hidden = YES;
         if (gTEFloatingOverlayWindow.alpha != 0.0) gTEFloatingOverlayWindow.alpha = 0.0;
-        if (gTEOverlayContentView) gTEOverlayContentView.hidden = (!showAny || cc);
+        // 宿主是原生状态栏的 ForegroundView，自定义内容作为其子视图随系统状态栏
+        // 的 alpha/hidden/转场动画一起显隐；这里只按功能开关显示，不再按控制中心状态手动抢显隐。
+        if (gTEOverlayContentView) gTEOverlayContentView.hidden = !showAny;
         return;
     }
 
@@ -4957,8 +5532,116 @@ static void TEOverlayTick(void) {
     TECommitStatusBarSignature();
 }
 
+static void TEStatusBarLayoutHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    if ([NSThread isMainThread]) TEAdoptStatusBarRoot((UIView *)self);
+}
+
+static void TEStatusBarDidMoveHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    if ([NSThread isMainThread]) TEAdoptStatusBarRoot((UIView *)self);
+}
+
+static void TEForceNativeClockHiddenIfNeeded(id self) {
+    if (!self || !gTETimeFeatureEnabled) return;
+    id t = TEViewTextValue(self);
+    if (![t isKindOfClass:[NSString class]]) return;
+    if (!TETextLooksLikeStatusBarClock(t)) return;
+    TENativeClockEntryForView(self, YES);
+    SEL setC = NSSelectorFromString(@"setTextColor:");
+    if ([self respondsToSelector:setC]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(self, setC, [UIColor clearColor]);
+    }
+    SEL setSC = NSSelectorFromString(@"setShadowColor:");
+    if ([self respondsToSelector:setSC]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(self, setSC, [UIColor clearColor]);
+    }
+}
+
+// 原生状态栏时钟文本视图的颜色/文本 setter：系统每次更新样式都会立刻被拦下并保持透明，
+// 避免“扫描间隔内原生时间闪一下”以及控制中心关闭时原生时间先出现。
+static void TEStatusBarStringSetTextColorHook(id self, SEL _cmd, id color) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (!orig) return;
+    if (gTETimeFeatureEnabled) {
+        id t = TEViewTextValue(self);
+        if ([t isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(t)) {
+            TENativeClockEntryForView(self, YES);
+            ((void (*)(id, SEL, id))orig)(self, _cmd, [UIColor clearColor]);
+            return;
+        }
+    }
+    ((void (*)(id, SEL, id))orig)(self, _cmd, color);
+}
+
+static void TEStatusBarStringSetTextHook(id self, SEL _cmd, id text) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, text);
+    TEForceNativeClockHiddenIfNeeded(self);
+}
+
+static void TEStatusBarStringSetAttributedTextHook(id self, SEL _cmd, id text) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, text);
+    TEForceNativeClockHiddenIfNeeded(self);
+}
+
+static void TEStatusBarStringApplyStyleHook(id self, SEL _cmd, id attrs) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, attrs);
+    TEForceNativeClockHiddenIfNeeded(self);
+}
+
+static void TEInstallStatusBarStringHooks(void) {
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return;
+    Class *classes = (Class *)malloc((size_t)count * sizeof(Class));
+    if (!classes) return;
+    count = objc_getClassList(classes, count);
+    for (int i = 0; i < count; i++) {
+        Class cls = classes[i];
+        if (!cls) continue;
+        const char *cname = class_getName(cls);
+        if (!cname) continue;
+        NSString *name = [NSString stringWithUTF8String:cname];
+        if (!name) continue;
+        if ([name rangeOfString:@"StatusBarString"].location == NSNotFound &&
+            [name rangeOfString:@"StatusBarTimeItemView"].location == NSNotFound &&
+            [name rangeOfString:@"StatusBarTimeView"].location == NSNotFound) continue;
+        SEL setC = NSSelectorFromString(@"setTextColor:");
+        SEL setT = NSSelectorFromString(@"setText:");
+        SEL setA = NSSelectorFromString(@"setAttributedText:");
+        SEL applyS = NSSelectorFromString(@"applyStyleAttributes:");
+        if (class_getInstanceMethod(cls, setC)) TEHookMethodOnClass(cls, setC, (IMP)TEStatusBarStringSetTextColorHook);
+        if (class_getInstanceMethod(cls, setT)) TEHookMethodOnClass(cls, setT, (IMP)TEStatusBarStringSetTextHook);
+        if (class_getInstanceMethod(cls, setA)) TEHookMethodOnClass(cls, setA, (IMP)TEStatusBarStringSetAttributedTextHook);
+        if (class_getInstanceMethod(cls, applyS)) TEHookMethodOnClass(cls, applyS, (IMP)TEStatusBarStringApplyStyleHook);
+    }
+    free(classes);
+}
+
 static void TEInstallStatusOverlayHooks(void) {
-    // 时间显隐与颜色由 20Hz 状态检查 / 1Hz tick 同步，不 hook 系统状态栏视图
+    SEL layoutSel = NSSelectorFromString(@"layoutSubviews");
+    SEL didMoveSel = NSSelectorFromString(@"didMoveToWindow");
+
+    Class modernCls = objc_getClass("UIStatusBar_Modern");
+    if (modernCls) {
+        TEHookMethodOnClass(modernCls, layoutSel, (IMP)TEStatusBarLayoutHook);
+        TEHookMethodOnClass(modernCls, didMoveSel, (IMP)TEStatusBarDidMoveHook);
+    }
+    Class uiSBCls = objc_getClass("_UIStatusBar");
+    if (uiSBCls) {
+        TEHookMethodOnClass(uiSBCls, layoutSel, (IMP)TEStatusBarLayoutHook);
+        TEHookMethodOnClass(uiSBCls, didMoveSel, (IMP)TEStatusBarDidMoveHook);
+    }
+    Class legacyCls = objc_getClass("UIStatusBar");
+    if (legacyCls && legacyCls != uiSBCls) {
+        TEHookMethodOnClass(legacyCls, layoutSel, (IMP)TEStatusBarLayoutHook);
+        TEHookMethodOnClass(legacyCls, didMoveSel, (IMP)TEStatusBarDidMoveHook);
+    }
+    TEInstallStatusBarStringHooks();
 }
 
 static void TEStartStatusOverlayServices(void) {

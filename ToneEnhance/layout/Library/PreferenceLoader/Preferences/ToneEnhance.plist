@@ -378,8 +378,6 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>当前设置摘要加载中…</string>
 			<key>label</key>
 			<string>状态栏网速</string>
 		</dict>
@@ -409,27 +407,11 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSLinkListCell</string>
-			<key>default</key>
-			<integer>0</integer>
-			<key>defaults</key>
-			<string>com.chinapost.toneenhance</string>
-			<key>detail</key>
-			<string>PSListItemsController</string>
-			<key>key</key>
-			<string>netSpeedLayout</string>
+			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>网速显示方式</string>
-			<key>validTitles</key>
-			<array>
-				<string>上下两行显示</string>
-				<string>同排一行显示</string>
-			</array>
-			<key>validValues</key>
-			<array>
-				<integer>0</integer>
-				<integer>1</integer>
-			</array>
+			<string>网速显示方式：上下两行显示</string>
+			<key>action</key>
+			<string>te_netLayoutPick</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -444,26 +426,28 @@
 			<string>对调上行/下载顺序</string>
 		</dict>
 		<dict>
-			<key>action</key>
-			<string>te_netStyleEdit</string>
 			<key>cell</key>
-			<string>PSButtonCell</string>
+			<string>PSTableCell</string>
+			<key>key</key>
+			<string>te_netStyleInline</string>
 			<key>label</key>
-			<string>位置 / 字号 / 加粗（点此打开调节面板）</string>
+			<string></string>
+			<key>height</key>
+			<real>132.0</real>
 		</dict>
 		<dict>
-			<key>action</key>
-			<string>te_netPrefixEdit</string>
 			<key>cell</key>
-			<string>PSButtonCell</string>
+			<string>PSTableCell</string>
+			<key>key</key>
+			<string>te_netPrefixInline</string>
 			<key>label</key>
-			<string>网速前缀标识：以英文逗号 , 分割上下行前缀（留空时显示此说明，如 ↑,↓）</string>
+			<string></string>
+			<key>height</key>
+			<real>48.0</real>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>当前设置摘要加载中…</string>
 			<key>label</key>
 			<string>电池温度与实时电流</string>
 		</dict>
@@ -493,27 +477,11 @@
 		</dict>
 		<dict>
 			<key>cell</key>
-			<string>PSLinkListCell</string>
-			<key>default</key>
-			<integer>0</integer>
-			<key>defaults</key>
-			<string>com.chinapost.toneenhance</string>
-			<key>detail</key>
-			<string>PSListItemsController</string>
-			<key>key</key>
-			<string>batteryInfoLayout</string>
+			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>温度电流显示方式</string>
-			<key>validTitles</key>
-			<array>
-				<string>上下两行显示</string>
-				<string>同排一行显示</string>
-			</array>
-			<key>validValues</key>
-			<array>
-				<integer>0</integer>
-				<integer>1</integer>
-			</array>
+			<string>温度电流显示方式：上下两行显示</string>
+			<key>action</key>
+			<string>te_battLayoutPick</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -528,26 +496,28 @@
 			<string>对调温度/电流顺序</string>
 		</dict>
 		<dict>
-			<key>action</key>
-			<string>te_battStyleEdit</string>
 			<key>cell</key>
-			<string>PSButtonCell</string>
+			<string>PSTableCell</string>
+			<key>key</key>
+			<string>te_battStyleInline</string>
 			<key>label</key>
-			<string>位置 / 字号 / 加粗（点此打开调节面板）</string>
+			<string></string>
+			<key>height</key>
+			<real>132.0</real>
 		</dict>
 		<dict>
-			<key>action</key>
-			<string>te_battPrefixEdit</string>
 			<key>cell</key>
-			<string>PSButtonCell</string>
+			<string>PSTableCell</string>
+			<key>key</key>
+			<string>te_battPrefixInline</string>
 			<key>label</key>
-			<string>电池前缀标识：以英文逗号 , 分割温度/电流前缀（留空时显示此说明，如 温度,电流）</string>
+			<string></string>
+			<key>height</key>
+			<real>48.0</real>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>当前设置摘要加载中…</string>
 			<key>label</key>
 			<string>充电瓦数</string>
 		</dict>
@@ -576,26 +546,28 @@
 			<string>锁屏与通知中心显示</string>
 		</dict>
 		<dict>
-			<key>action</key>
-			<string>te_chargeStyleEdit</string>
 			<key>cell</key>
-			<string>PSButtonCell</string>
+			<string>PSTableCell</string>
+			<key>key</key>
+			<string>te_chargeStyleInline</string>
 			<key>label</key>
-			<string>位置 / 字号 / 加粗（点此打开调节面板）</string>
+			<string></string>
+			<key>height</key>
+			<real>132.0</real>
 		</dict>
 		<dict>
-			<key>action</key>
-			<string>te_chargePrefixEdit</string>
 			<key>cell</key>
-			<string>PSButtonCell</string>
+			<string>PSTableCell</string>
+			<key>key</key>
+			<string>te_chargePrefixInline</string>
 			<key>label</key>
-			<string>充电前缀标识：自定义充电时显示的前缀（留空时显示此说明）</string>
+			<string></string>
+			<key>height</key>
+			<real>48.0</real>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>footerText</key>
-			<string>当前设置摘要加载中…</string>
 			<key>label</key>
 			<string>自定义时间</string>
 		</dict>
@@ -624,12 +596,14 @@
 			<string>锁屏与通知中心显示</string>
 		</dict>
 		<dict>
-			<key>action</key>
-			<string>te_timeStyleEdit</string>
 			<key>cell</key>
-			<string>PSButtonCell</string>
+			<string>PSTableCell</string>
+			<key>key</key>
+			<string>te_timeStyleInline</string>
 			<key>label</key>
-			<string>位置 / 字号 / 加粗（点此打开调节面板）</string>
+			<string></string>
+			<key>height</key>
+			<real>132.0</real>
 		</dict>
 	</array>
 </dict>
