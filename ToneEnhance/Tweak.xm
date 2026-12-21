@@ -2887,6 +2887,315 @@ static void TEPrefsRefreshOverlaySettingsUI(id controller) {
     }
 }
 
+#pragma mark - 跟随状态栏时间（可见性 / 文字颜色 / 阴影）
+
+static UIView *gTEStatusBarTimeView = nil;
+static UIColor *gTEStatusBarTimeTextColor = nil;
+static UIColor *gTEStatusBarTimeShadowColor = nil;
+static CGSize gTEStatusBarTimeShadowOffset = {0.0, 0.0};
+static BOOL gTEStatusBarTimeVisible = NO;
+static UIWindowScene *gTEStatusBarTimeWindowScene = nil;
+static CGFloat gTEStatusBarTimeWindowLevel = 0.0;
+
+static NSArray<UIWindow *> *TEAllWindowsIncludingScenes(void) {
+    NSMutableArray<UIWindow *> *result = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (!w) continue;
+            NSValue *key = [NSValue valueWithPointer:(__bridge const void *)w];
+            if (![seen containsObject:key]) {
+                [seen addObject:key];
+                [result addObject:w];
+            }
+        }
+    }
+
+    SEL windowsSel = NSSelectorFromString(@"windows");
+    UIApplication *app = [UIApplication sharedApplication];
+    if ([app respondsToSelector:windowsSel]) {
+        NSArray *wins = ((NSArray *(*)(id, SEL))objc_msgSend)(app, windowsSel);
+        for (UIWindow *w in wins) {
+            if (!w) continue;
+            NSValue *key = [NSValue valueWithPointer:(__bridge const void *)w];
+            if (![seen containsObject:key]) {
+                [seen addObject:key];
+                [result addObject:w];
+            }
+        }
+    }
+    return result;
+}
+
+static id TEViewTextValue(UIView *v) {
+    SEL sel = NSSelectorFromString(@"text");
+    if (!v || ![v respondsToSelector:sel]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(v, sel);
+}
+
+static UIColor *TEViewTextColorValue(UIView *v) {
+    SEL sel = NSSelectorFromString(@"textColor");
+    if (!v || ![v respondsToSelector:sel]) return nil;
+    id value = ((id (*)(id, SEL))objc_msgSend)(v, sel);
+    return [value isKindOfClass:[UIColor class]] ? (UIColor *)value : nil;
+}
+
+static UIColor *TEViewShadowColorValue(UIView *v) {
+    SEL sel = NSSelectorFromString(@"shadowColor");
+    if (!v || ![v respondsToSelector:sel]) return nil;
+    id value = ((id (*)(id, SEL))objc_msgSend)(v, sel);
+    return [value isKindOfClass:[UIColor class]] ? (UIColor *)value : nil;
+}
+
+static CGSize TEViewShadowOffsetValue(UIView *v) {
+    SEL sel = NSSelectorFromString(@"shadowOffset");
+    if (!v || ![v respondsToSelector:sel]) return CGSizeZero;
+    return ((CGSize (*)(id, SEL))objc_msgSend)(v, sel);
+}
+
+static BOOL TETextLooksLikeStatusBarClock(id textObj) {
+    if (![textObj isKindOfClass:[NSString class]]) return NO;
+    NSString *text = [(NSString *)textObj stringByTrimmingCharactersInSet:
+                      [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (text.length < 3 || text.length > 12) return NO;
+    NSRange colon = [text rangeOfString:@":"];
+    if (colon.location == NSNotFound) return NO;
+
+    NSInteger before = (NSInteger)colon.location - 1;
+    NSInteger digitsBefore = 0;
+    while (before >= 0 && digitsBefore < 3) {
+        unichar c = [text characterAtIndex:(NSUInteger)before];
+        if (c < '0' || c > '9') break;
+        digitsBefore++;
+        before--;
+    }
+    NSInteger after = (NSInteger)colon.location + 1;
+    NSInteger digitsAfter = 0;
+    while (after < (NSInteger)text.length) {
+        unichar c = [text characterAtIndex:(NSUInteger)after];
+        if (c < '0' || c > '9') break;
+        digitsAfter++;
+        after++;
+    }
+    return (digitsBefore >= 1 && digitsBefore <= 2 && digitsAfter == 2);
+}
+
+static BOOL TEViewVisibleForStatusBar(UIView *v) {
+    if (!v) return NO;
+    UIWindow *win = v.window;
+    if (!win || win.hidden || win.alpha <= 0.01) return NO;
+    if (v.bounds.size.width < 1.0 || v.bounds.size.height < 1.0) return NO;
+    for (UIView *cur = v; cur; cur = cur.superview) {
+        if (cur.hidden || cur.alpha <= 0.01) return NO;
+    }
+    CGRect rect = [v convertRect:v.bounds toView:nil];
+    if (CGRectIsNull(rect) || CGRectIsEmpty(rect)) return NO;
+    if (!CGRectIntersectsRect(rect, win.bounds)) return NO;
+    return YES;
+}
+
+
+static UIColor *TEResolvedColorForStatusBar(UIColor *color, UIView *v) {
+    if (![color isKindOfClass:[UIColor class]]) return nil;
+    if ([color respondsToSelector:@selector(resolvedColorWithTraitCollection:)] && v) {
+        UIColor *resolved = [color resolvedColorWithTraitCollection:v.traitCollection];
+        if (resolved) return resolved;
+    }
+    return color;
+}
+
+static BOOL TEUIColorUsable(UIColor *color) {
+    if (![color isKindOfClass:[UIColor class]]) return NO;
+    CGFloat r = 0.0, g = 0.0, b = 0.0, a = 0.0;
+    if ([color getRed:&r green:&g blue:&b alpha:&a]) return a > 0.01;
+    CGFloat white = 0.0;
+    if ([color getWhite:&white alpha:&a]) return a > 0.01;
+    return YES;
+}
+
+static UILabel *TEFindColoredLabelUnderView(UIView *v, NSInteger depth) {
+    if (!v || depth > 6) return nil;
+    for (UIView *sub in v.subviews) {
+        if ([sub isKindOfClass:[UILabel class]] && TEViewVisibleForStatusBar(sub)) {
+            UIColor *c = TEResolvedColorForStatusBar(((UILabel *)sub).textColor, sub);
+            if (TEUIColorUsable(c)) return (UILabel *)sub;
+        }
+        UILabel *found = TEFindColoredLabelUnderView(sub, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+typedef struct {
+    UIView *view;
+    CGFloat score;
+    BOOL visible;
+} TEStatusBarTimeCandidate;
+
+static void TEConsiderStatusBarTimeCandidate(UIView *v, TEStatusBarTimeCandidate *best) {
+    if (!v || !best) return;
+    id textObj = TEViewTextValue(v);
+    if (![textObj isKindOfClass:[NSString class]]) return;
+    NSString *text = (NSString *)textObj;
+    NSString *cls = NSStringFromClass([v class]) ?: @"";
+    BOOL textIsTime = TETextLooksLikeStatusBarClock(text);
+    BOOL classHasTime = ([cls rangeOfString:@"Time"].location != NSNotFound);
+    BOOL classHasStatusString = ([cls rangeOfString:@"StatusBarString"].location != NSNotFound);
+    if (!textIsTime && !classHasTime && !classHasStatusString) return;
+    if (!textIsTime && text.length > 0) return;
+
+    CGRect rect = [v convertRect:v.bounds toView:nil];
+    if (rect.size.width < 1.0 || rect.size.height < 1.0) return;
+    if (rect.origin.y < -4.0 || rect.origin.y > 80.0) return;
+
+    BOOL visible = TEViewVisibleForStatusBar(v);
+    CGFloat score = 0.0;
+    if (textIsTime) score += 100.0;
+    if ([cls rangeOfString:@"StatusBarTime"].location != NSNotFound) score += 90.0;
+    else if (classHasStatusString) score += 60.0;
+    else if (classHasTime) score += 30.0;
+    if ([v isKindOfClass:[UILabel class]]) score += 20.0;
+    if (visible) score += 1000.0;
+    if (v.window && v.window.windowLevel >= UIWindowLevelStatusBar - 1.0) score += 30.0;
+    if (v.window && v.window.screen == [UIScreen mainScreen]) score += 15.0;
+    UIColor *c = TEResolvedColorForStatusBar(TEViewTextColorValue(v), v);
+    if (TEUIColorUsable(c)) score += 50.0;
+
+    if (score > best->score) {
+        best->view = v;
+        best->score = score;
+        best->visible = visible;
+    }
+}
+
+static void TEScanStatusBarTimeViews(UIView *v, BOOL inStatusBarContext,
+                                     NSInteger depth, NSInteger *budget,
+                                     TEStatusBarTimeCandidate *best) {
+    if (!v || depth > 20 || !budget || *budget <= 0) return;
+    (*budget)--;
+    NSString *cls = NSStringFromClass([v class]) ?: @"";
+    BOOL context = inStatusBarContext || ([cls rangeOfString:@"StatusBar"].location != NSNotFound);
+    if (context) TEConsiderStatusBarTimeCandidate(v, best);
+    for (UIView *sub in v.subviews) {
+        TEScanStatusBarTimeViews(sub, context, depth + 1, budget, best);
+    }
+}
+
+static UIView *TEFindStatusBarTimeView(void) {
+    NSArray<UIWindow *> *wins = TEAllWindowsIncludingScenes();
+    TEStatusBarTimeCandidate best = {nil, -1.0, NO};
+
+    // 优先只扫描状态栏所在的窗口，避免遍历桌面图标树
+    for (UIWindow *w in wins) {
+        if (!w || w == gTENetOverlayWindow || w == gTEBatteryOverlayWindow || w == gTEChargeOverlayWindow) continue;
+        NSString *wcls = NSStringFromClass([w class]) ?: @"";
+        BOOL statusWindow = (w.windowLevel >= UIWindowLevelStatusBar - 1.0) ||
+                            ([wcls rangeOfString:@"StatusBar"].location != NSNotFound);
+        if (!statusWindow) continue;
+        NSInteger budget = 800;
+        TEScanStatusBarTimeViews(w, YES, 1, &budget, &best);
+    }
+    if (best.view) return best.view;
+
+    // 兜底：部分界面状态栏可能挂在其他窗口的 StatusBar 子树里（限制遍历节点数，防止卡死主线程）
+    NSInteger budget = 2500;
+    for (UIWindow *w in wins) {
+        if (!w || w == gTENetOverlayWindow || w == gTEBatteryOverlayWindow || w == gTEChargeOverlayWindow) continue;
+        if (budget <= 0) break;
+        TEScanStatusBarTimeViews(w, NO, 1, &budget, &best);
+    }
+    return best.view;
+}
+
+static BOOL TEStatusBarTimeViewLooksValid(UIView *v) {
+    if (!v || !v.window) return NO;
+    id textObj = TEViewTextValue(v);
+    if ([textObj isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(textObj)) return YES;
+    NSString *cls = NSStringFromClass([v class]) ?: @"";
+    if ([cls rangeOfString:@"StatusBarTime"].location != NSNotFound) return YES;
+    if ([cls rangeOfString:@"StatusBar"].location != NSNotFound &&
+        [cls rangeOfString:@"Time"].location != NSNotFound) return YES;
+    return NO;
+}
+
+static void TEUpdateStatusBarTimeState(void) {
+    UIView *cached = gTEStatusBarTimeView;
+    if (cached && !TEStatusBarTimeViewLooksValid(cached)) {
+        [gTEStatusBarTimeView release];
+        gTEStatusBarTimeView = nil;
+        cached = nil;
+    }
+    if (!cached) {
+        UIView *found = TEFindStatusBarTimeView();
+        if (found) {
+            [found retain];
+            gTEStatusBarTimeView = found;
+            cached = found;
+        }
+    }
+
+    UIView *v = gTEStatusBarTimeView;
+    if (!v) {
+        gTEStatusBarTimeVisible = NO;
+        gTEStatusBarTimeWindowLevel = 0.0;
+        if (gTEStatusBarTimeTextColor) { [gTEStatusBarTimeTextColor release]; gTEStatusBarTimeTextColor = nil; }
+        if (gTEStatusBarTimeShadowColor) { [gTEStatusBarTimeShadowColor release]; gTEStatusBarTimeShadowColor = nil; }
+        if (gTEStatusBarTimeWindowScene) { [gTEStatusBarTimeWindowScene release]; gTEStatusBarTimeWindowScene = nil; }
+        return;
+    }
+
+    UIWindow *win = v.window;
+    gTEStatusBarTimeVisible = TEViewVisibleForStatusBar(v);
+    gTEStatusBarTimeWindowLevel = win ? win.windowLevel : 0.0;
+    UIWindowScene *scene = win ? win.windowScene : nil;
+    if (scene != gTEStatusBarTimeWindowScene) {
+        [scene retain];
+        [gTEStatusBarTimeWindowScene release];
+        gTEStatusBarTimeWindowScene = scene;
+    }
+
+    UIColor *textColor = TEResolvedColorForStatusBar(TEViewTextColorValue(v), v);
+    if (!TEUIColorUsable(textColor)) {
+        UILabel *childLabel = TEFindColoredLabelUnderView(v, 0);
+        if (childLabel) textColor = TEResolvedColorForStatusBar(childLabel.textColor, childLabel);
+    }
+    if (!TEUIColorUsable(textColor)) textColor = [UIColor whiteColor];
+
+    UIColor *shadowColor = TEResolvedColorForStatusBar(TEViewShadowColorValue(v), v);
+    if (!TEUIColorUsable(shadowColor)) shadowColor = nil;
+    CGSize shadowOffset = TEViewShadowOffsetValue(v);
+    if (fabs(shadowOffset.width) > 8.0 || fabs(shadowOffset.height) > 8.0) shadowOffset = CGSizeZero;
+
+    [textColor retain];
+    [gTEStatusBarTimeTextColor release];
+    gTEStatusBarTimeTextColor = textColor;
+    [shadowColor retain];
+    [gTEStatusBarTimeShadowColor release];
+    gTEStatusBarTimeShadowColor = shadowColor;
+    gTEStatusBarTimeShadowOffset = shadowOffset;
+}
+
+static void TEApplyStatusBarTimeStyleToLabel(UILabel *label) {
+    if (!label) return;
+    label.textColor = gTEStatusBarTimeTextColor ?: [UIColor whiteColor];
+    label.shadowColor = gTEStatusBarTimeShadowColor;
+    label.shadowOffset = gTEStatusBarTimeShadowColor ? gTEStatusBarTimeShadowOffset : CGSizeZero;
+}
+
+static void TESyncOverlayWindowWithStatusBar(UIWindow *window) {
+    if (!window) return;
+    CGFloat level = UIWindowLevelStatusBar + 10.0;
+    if (gTEStatusBarTimeWindowLevel > 0.0) {
+        level = MAX(level, gTEStatusBarTimeWindowLevel + 1.0);
+    }
+    if (fabs(window.windowLevel - level) > 0.5) window.windowLevel = level;
+    if (gTEStatusBarTimeWindowScene && window.windowScene != gTEStatusBarTimeWindowScene) {
+        window.windowScene = gTEStatusBarTimeWindowScene;
+    }
+}
+
 #pragma mark 悬浮窗创建与渲染
 
 static UIWindowScene *TEActiveOverlayWindowScene(void) {
@@ -2969,9 +3278,7 @@ static void TECreateOverlayIfNeeded(TEStatusOverlayKind kind, UIWindowScene *sce
 
     UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
     label.backgroundColor = [UIColor clearColor];
-    label.textColor = [UIColor whiteColor];
-    label.shadowColor = [UIColor colorWithWhite:0.0 alpha:0.8];
-    label.shadowOffset = CGSizeMake(0.0, 0.5);
+    TEApplyStatusBarTimeStyleToLabel(label);
     label.textAlignment = NSTextAlignmentLeft;
     label.lineBreakMode = NSLineBreakByClipping;
     label.numberOfLines = 0;
@@ -3005,6 +3312,8 @@ static void TERenderOverlay(UIWindow *window, UILabel *label, NSString *text,
     window.hidden = !visible;
     if (!visible) return;
 
+    TESyncOverlayWindowWithStatusBar(window);
+    TEApplyStatusBarTimeStyleToLabel(label);
     UIFontWeight weight = TEWeightValueForLevel(weightLevel);
     label.font = [UIFont monospacedDigitSystemFontOfSize:fontSize weight:weight];
     label.text = text ?: @"";
@@ -3253,7 +3562,7 @@ static void TEUpdateNetworkOverlay(UIWindowScene *scene) {
     if (!window || !label) return;
     BOOL cover = TEOverlayCoverSheetPresented();
     BOOL showOnLock = TEPrefBool(kNetSpeedShowOnLockKey, YES);
-    BOOL visible = enabled && (!cover || showOnLock);
+    BOOL visible = enabled && gTEStatusBarTimeVisible && (!cover || showOnLock);
     if (!visible) {
         window.hidden = YES;
         return;
@@ -3273,7 +3582,7 @@ static void TEUpdateBatteryOverlay(UIWindowScene *scene, TEBatteryMetrics metric
     if (!window || !label) return;
     BOOL cover = TEOverlayCoverSheetPresented();
     BOOL showOnLock = TEPrefBool(kBatteryInfoShowOnLockKey, YES);
-    BOOL visible = enabled && (!cover || showOnLock);
+    BOOL visible = enabled && gTEStatusBarTimeVisible && (!cover || showOnLock);
     if (!visible) {
         window.hidden = YES;
         return;
@@ -3290,7 +3599,7 @@ static void TEUpdateChargeOverlay(UIWindowScene *scene, TEBatteryMetrics metrics
     BOOL plugged = (metrics.charging || metrics.externalConnected);
     BOOL cover = TEOverlayCoverSheetPresented();
     BOOL showOnLock = TEPrefBool(kChargePowerShowOnLockKey, YES);
-    BOOL visible = enabled && plugged && (!cover || showOnLock);
+    BOOL visible = enabled && plugged && gTEStatusBarTimeVisible && (!cover || showOnLock);
     if (enabled && plugged) TECreateOverlayIfNeeded(TEStatusOverlayKindCharge, scene);
     UIWindow *window = TEExistingOverlayWindow(TEStatusOverlayKindCharge);
     UILabel *label = TEExistingOverlayLabel(TEStatusOverlayKindCharge);
@@ -3308,6 +3617,7 @@ static void TEUpdateChargeOverlay(UIWindowScene *scene, TEBatteryMetrics metrics
 static void TEOverlayTick(void) {
     CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
     TEUpdateNetworkSpeedSample();
+    TEUpdateStatusBarTimeState();
 
     UIWindowScene *scene = TEActiveOverlayWindowScene();
     if (!scene) return;
