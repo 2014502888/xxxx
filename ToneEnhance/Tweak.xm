@@ -4202,7 +4202,6 @@ static void TEPrefsRefreshOverlaySettingsUI(id controller) {
 static UIWindow *gTEFloatingOverlayWindow = nil;
 static UIViewController *gTEFloatingOverlayRootVC = nil;
 static UIView *gTEOverlayContentView = nil;
-static UIView *gTEStatusBarHostView = nil;
 static UILabel *gTENetOverlayLabel = nil;
 static UILabel *gTEBatteryOverlayLabel = nil;
 static UILabel *gTEChargeOverlayLabel = nil;
@@ -5234,92 +5233,6 @@ static void TEApplyOverlayLabelStyle(UILabel *label, UIColor *color, UIColor *sh
     }
 }
 
-static UIView *TEFindViewClassContains(UIView *v, NSString *needle, int depth) {
-    if (!v || !needle || depth > 16) return nil;
-    NSString *cls = NSStringFromClass([v class]) ?: @"";
-    if ([cls rangeOfString:needle].location != NSNotFound) return v;
-    if (v == gTEOverlayContentView) return nil;
-    for (UIView *sub in v.subviews) {
-        UIView *found = TEFindViewClassContains(sub, needle, depth + 1);
-        if (found) return found;
-    }
-    return nil;
-}
-
-static UIView *TEFindStatusBarForegroundView(UIView *root) {
-    if (!root) return nil;
-    UIView *fg = TEFindViewClassContains(root, @"ForegroundView", 0);
-    return fg ?: root;
-}
-
-static UIView *TEFindStatusBarModernRecursive(UIView *v, int depth) {
-    if (!v || depth > 12) return nil;
-    NSString *cls = NSStringFromClass([v class]) ?: @"";
-    if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) {
-        if (!v.hidden && v.alpha > 0.05) return v;
-        return nil;
-    }
-    if (v == gTEOverlayContentView) return nil;
-    for (UIView *sub in v.subviews) {
-        UIView *found = TEFindStatusBarModernRecursive(sub, depth + 1);
-        if (found) return found;
-    }
-    return nil;
-}
-
-static BOOL TEStatusBarViewChainVisible(UIView *view) {
-    if (!view) return NO;
-    UIWindow *win = view.window;
-    if (!win || win.alpha <= 0.01) return NO;
-    // 注意：SceneLayout 窗口的 hidden 标志在 App 前台也可能为 1，
-    // 但内部 Modern/ForegroundView 实际由系统合成显示，因此这里只检查到 Modern 层。
-    for (UIView *v = view; v && v != win; v = v.superview) {
-        if (v.hidden || v.alpha <= 0.01) return NO;
-    }
-    return YES;
-}
-
-static BOOL TEStatusBarHostStillUsable(UIView *host) {
-    if (!host || !host.window) return NO;
-    if (!gTEOverlayContentView || gTEOverlayContentView.superview != host) return NO;
-    UIView *modern = host;
-    for (UIView *v = host; v; v = v.superview) {
-        NSString *c = NSStringFromClass([v class]) ?: @"";
-        if ([c rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) { modern = v; break; }
-    }
-    return TEStatusBarViewChainVisible(modern);
-}
-
-static UIView *TEResolveStatusBarHostView(void) {
-    if (TEStatusBarHostStillUsable(gTEStatusBarHostView)) return gTEStatusBarHostView;
-
-    UIView *statusBarWindowModern = nil;
-    UIView *sceneLayoutModern = nil;
-    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
-        if (![w isKindOfClass:[UIWindow class]]) continue;
-        if (w == gTEFloatingOverlayWindow) continue;
-        NSString *wcls = NSStringFromClass([w class]) ?: @"";
-        if ([wcls rangeOfString:@"Switcher"].location != NSNotFound) continue;
-        if ([wcls rangeOfString:@"CoverSheet"].location != NSNotFound ||
-            [wcls rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
-        BOOL isStatusBarWindow = ([wcls rangeOfString:@"StatusBarWindow"].location != NSNotFound);
-        BOOL isSceneLayoutWindow = ([wcls rangeOfString:@"SceneLayout"].location != NSNotFound);
-        if (!isStatusBarWindow && !isSceneLayoutWindow) continue;
-        UIView *modern = TEFindStatusBarModernRecursive(w, 0);
-        if (!modern) continue;
-        if (isStatusBarWindow) statusBarWindowModern = modern;
-        else if (isSceneLayoutWindow) sceneLayoutModern = modern;
-    }
-    // 桌面优先 UIStatusBarWindow；App 前台时该窗口 Modern alpha 为 0，改用 SceneLayout 的 Modern。
-    if (statusBarWindowModern && TEStatusBarViewChainVisible(statusBarWindowModern)) {
-        return TEFindStatusBarForegroundView(statusBarWindowModern);
-    }
-    if (sceneLayoutModern && TEStatusBarViewChainVisible(sceneLayoutModern)) {
-        return TEFindStatusBarForegroundView(sceneLayoutModern);
-    }
-    return nil;
-}
-
 static void TEAttachOverlayContentToFallbackWindow(void) {
     if (!gTEOverlayContentView || !gTEFloatingOverlayRootVC) return;
     UIView *root = gTEFloatingOverlayRootVC.view;
@@ -5330,73 +5243,6 @@ static void TEAttachOverlayContentToFallbackWindow(void) {
         gTEOverlayContentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [root addSubview:gTEOverlayContentView];
     }
-}
-
-static void TEAttachOverlayContentToStatusBarHost(UIView *host) {
-    if (!gTEOverlayContentView || !host) return;
-    if (gTEStatusBarHostView != host) {
-        [host retain];
-        [gTEStatusBarHostView release];
-        gTEStatusBarHostView = host;
-    }
-    CGSize screen = TEOverlayScreenSize();
-    // 把屏幕坐标 (0,0) 换算到宿主坐标系；SceneLayout 外层有方向转换包装视图，
-    // 不能简单假设宿主的原点就是屏幕左上角。
-    CGPoint originInHost = host.window ? [host convertPoint:CGPointZero fromView:nil] : CGPointZero;
-    CGRect desired = CGRectMake(originInHost.x, originInHost.y, screen.width, screen.height);
-    if (gTEOverlayContentView.superview != host) {
-        [gTEOverlayContentView removeFromSuperview];
-        gTEOverlayContentView.autoresizingMask = UIViewAutoresizingNone;
-        [host addSubview:gTEOverlayContentView];
-    }
-    if (!CGRectEqualToRect(gTEOverlayContentView.frame, desired)) {
-        gTEOverlayContentView.frame = desired;
-    }
-    if ([host.subviews lastObject] != gTEOverlayContentView) {
-        [host bringSubviewToFront:gTEOverlayContentView];
-    }
-    for (UIView *v = host; v && v != host.window; v = v.superview) {
-        if (v.clipsToBounds && v.bounds.size.height < 120.0) v.clipsToBounds = NO;
-    }
-}
-
-static BOOL gTEAdoptingStatusBar = NO;
-
-static void TEAdoptStatusBarRoot(UIView *root) {
-    if (gTEAdoptingStatusBar || !root || !gTEOverlayContentView) return;
-    if (![NSThread isMainThread]) return;
-    UIWindow *win = root.window;
-    if (!win) return;
-    if (gTEFloatingOverlayWindow && win == gTEFloatingOverlayWindow) return;
-    NSString *wcls = NSStringFromClass([win class]) ?: @"";
-    if ([wcls rangeOfString:@"Switcher"].location != NSNotFound ||
-        [wcls rangeOfString:@"CoverSheet"].location != NSNotFound ||
-        [wcls rangeOfString:@"ControlCenter"].location != NSNotFound) return;
-    if (root.hidden || root.alpha <= 0.02) return;
-    if (root.bounds.size.width < 150.0 || root.bounds.size.height < 5.0) return;
-
-    UIView *modern = root;
-    for (UIView *v = root; v; v = v.superview) {
-        NSString *c = NSStringFromClass([v class]) ?: @"";
-        if ([c rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) { modern = v; break; }
-    }
-    if (modern && (modern.hidden || modern.alpha <= 0.02)) return;
-
-    UIView *fg = TEFindStatusBarForegroundView(root);
-    if (!fg) return;
-
-    gTEAdoptingStatusBar = YES;
-    TEAttachOverlayContentToStatusBarHost(fg);
-    if (gTEFloatingOverlayWindow) {
-        if (!gTEFloatingOverlayWindow.hidden) gTEFloatingOverlayWindow.hidden = YES;
-        if (gTEFloatingOverlayWindow.alpha != 0.0) gTEFloatingOverlayWindow.alpha = 0.0;
-    }
-    if (gTEOverlayContentView) {
-        BOOL any = (gTENetFeatureEnabled || gTEBatteryFeatureEnabled ||
-                    gTEChargeFeatureEnabled || gTETimeFeatureEnabled);
-        gTEOverlayContentView.hidden = !any;
-    }
-    gTEAdoptingStatusBar = NO;
 }
 
 static void TEEnsureFloatingOverlayWindow(void) {
@@ -5708,42 +5554,14 @@ static void TERefreshOverlayVisibilityAndStyle(void) {
 
     BOOL showAny = (timeAllowed || netAllowed || batAllowed || chgAllowed);
 
-    if (cover) {
-        // 锁屏 / 通知中心：系统状态栏本身隐藏，沿用独立悬浮窗按锁屏开关显示白色样式
-        TEAttachOverlayContentToFallbackWindow();
-        BOOL showCover = showAny && !cc;
-        if (gTEOverlayContentView) gTEOverlayContentView.hidden = !showCover;
-        if (showCover) {
-            if (gTEFloatingOverlayWindow.alpha < 0.99) gTEFloatingOverlayWindow.alpha = 1.0;
-            if (gTEFloatingOverlayWindow.hidden) gTEFloatingOverlayWindow.hidden = NO;
-        } else {
-            if (!gTEFloatingOverlayWindow.hidden) gTEFloatingOverlayWindow.hidden = YES;
-            if (gTEFloatingOverlayWindow.alpha != 0.0) gTEFloatingOverlayWindow.alpha = 0.0;
-        }
-        return;
-    }
-
-    // 桌面 / App 内：优先挂进系统状态栏外层容器（与电池/Wi‑Fi 同层同显隐），位置仍锁死在屏幕坐标
-    UIView *host = TEResolveStatusBarHostView();
-    if (host && host.window == nil) host = nil;
-
-    if (host) {
-        TEAttachOverlayContentToStatusBarHost(host);
-        if (!gTEFloatingOverlayWindow.hidden) gTEFloatingOverlayWindow.hidden = YES;
-        if (gTEFloatingOverlayWindow.alpha != 0.0) gTEFloatingOverlayWindow.alpha = 0.0;
-        // 宿主是原生状态栏的 ForegroundView，自定义内容作为其子视图随系统状态栏
-        // 的 alpha/hidden/转场动画一起显隐；这里只按功能开关显示，不再按控制中心状态手动抢显隐。
-        if (gTEOverlayContentView) gTEOverlayContentView.hidden = !showAny;
-        return;
-    }
-
-    // 兜底：找不到系统状态栏宿主时，沿用原轮询悬浮窗逻辑
+    // v2.7.3：之前非锁屏时把内容挂进系统状态栏 _UIStatusBarForegroundView，
+    // 系统状态栏刷新/切换窗口时会把内容隐藏或换掉，表现为主界面/App 内不显示、
+    // 主界面偶尔闪一下又消失。这里统一改用独立悬浮窗（level 1100，高于状态栏和普通 App 窗口），
+    // 锁屏/通知中心/主界面/App 共用同一容器，只按锁屏开关和控制中心状态控制显隐。
     TEAttachOverlayContentToFallbackWindow();
-    BOOL sysVisible = gTEStatusBarTimeVisible;
-    if (cc) sysVisible = NO;
-    BOOL showFallback = sysVisible && showAny;
-    if (gTEOverlayContentView) gTEOverlayContentView.hidden = !showFallback;
-    if (showFallback) {
+    BOOL showNow = showAny && !cc;
+    if (gTEOverlayContentView) gTEOverlayContentView.hidden = !showNow;
+    if (showNow) {
         if (gTEFloatingOverlayWindow.alpha < 0.99) gTEFloatingOverlayWindow.alpha = 1.0;
         if (gTEFloatingOverlayWindow.hidden) gTEFloatingOverlayWindow.hidden = NO;
     } else {
@@ -5802,18 +5620,6 @@ static void TEOverlayTick(void) {
 
     TEUpdateAllOverlayLabels(metrics);
     TECommitStatusBarSignature();
-}
-
-static void TEStatusBarLayoutHook(id self, SEL _cmd) {
-    IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
-    if ([NSThread isMainThread]) TEAdoptStatusBarRoot((UIView *)self);
-}
-
-static void TEStatusBarDidMoveHook(id self, SEL _cmd) {
-    IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
-    if ([NSThread isMainThread]) TEAdoptStatusBarRoot((UIView *)self);
 }
 
 static void TEForceNativeClockHiddenIfNeeded(id self) {
@@ -5895,24 +5701,8 @@ static void TEInstallStatusBarStringHooks(void) {
 }
 
 static void TEInstallStatusOverlayHooks(void) {
-    SEL layoutSel = NSSelectorFromString(@"layoutSubviews");
-    SEL didMoveSel = NSSelectorFromString(@"didMoveToWindow");
-
-    Class modernCls = objc_getClass("UIStatusBar_Modern");
-    if (modernCls) {
-        TEHookMethodOnClass(modernCls, layoutSel, (IMP)TEStatusBarLayoutHook);
-        TEHookMethodOnClass(modernCls, didMoveSel, (IMP)TEStatusBarDidMoveHook);
-    }
-    Class uiSBCls = objc_getClass("_UIStatusBar");
-    if (uiSBCls) {
-        TEHookMethodOnClass(uiSBCls, layoutSel, (IMP)TEStatusBarLayoutHook);
-        TEHookMethodOnClass(uiSBCls, didMoveSel, (IMP)TEStatusBarDidMoveHook);
-    }
-    Class legacyCls = objc_getClass("UIStatusBar");
-    if (legacyCls && legacyCls != uiSBCls) {
-        TEHookMethodOnClass(legacyCls, layoutSel, (IMP)TEStatusBarLayoutHook);
-        TEHookMethodOnClass(legacyCls, didMoveSel, (IMP)TEStatusBarDidMoveHook);
-    }
+    // v2.7.3：不再 hook 状态栏根视图 layoutSubviews/didMoveToWindow 去抢占 ForegroundView；
+    // 悬浮信息统一走独立悬浮窗，这里只保留原生时钟隐藏所需的 setter hook。
     TEInstallStatusBarStringHooks();
 }
 
