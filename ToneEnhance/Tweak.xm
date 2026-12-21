@@ -2889,6 +2889,8 @@ static void TEPrefsRefreshOverlaySettingsUI(id controller) {
 
 #pragma mark - 跟随状态栏时间（可见性 / 文字颜色 / 阴影）
 
+static BOOL TEOverlayCoverSheetPresented(void);
+
 static UIView *gTEStatusBarTimeView = nil;
 static UIColor *gTEStatusBarTimeTextColor = nil;
 static UIColor *gTEStatusBarTimeShadowColor = nil;
@@ -2900,6 +2902,21 @@ static CGFloat gTEStatusBarTimeWindowLevel = 0.0;
 static NSArray<UIWindow *> *TEAllWindowsIncludingScenes(void) {
     NSMutableArray<UIWindow *> *result = [NSMutableArray array];
     NSMutableSet *seen = [NSMutableSet set];
+
+    Class uiWindowCls = NSClassFromString(@"UIWindow");
+    SEL allWinSel = NSSelectorFromString(@"allWindowsIncludingInternalWindows:onlyVisibleWindows:");
+    if (uiWindowCls && [uiWindowCls respondsToSelector:allWinSel]) {
+        NSArray *allWins = ((NSArray *(*)(id, SEL, BOOL, BOOL))objc_msgSend)(uiWindowCls, allWinSel, YES, NO);
+        for (id obj in allWins) {
+            if (![obj isKindOfClass:[UIWindow class]]) continue;
+            UIWindow *w = (UIWindow *)obj;
+            NSValue *key = [NSValue valueWithPointer:(__bridge const void *)w];
+            if (![seen containsObject:key]) {
+                [seen addObject:key];
+                [result addObject:w];
+            }
+        }
+    }
 
     for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
@@ -3087,12 +3104,13 @@ static UIView *TEFindStatusBarTimeView(void) {
     NSArray<UIWindow *> *wins = TEAllWindowsIncludingScenes();
     TEStatusBarTimeCandidate best = {nil, -1.0, NO};
 
-    // 优先只扫描状态栏所在的窗口，避免遍历桌面图标树
+    // 优先只扫描状态栏所在的窗口（UIStatusBarWindow），避免遍历桌面图标树
     for (UIWindow *w in wins) {
         if (!w || w == gTENetOverlayWindow || w == gTEBatteryOverlayWindow || w == gTEChargeOverlayWindow) continue;
         NSString *wcls = NSStringFromClass([w class]) ?: @"";
-        BOOL statusWindow = (w.windowLevel >= UIWindowLevelStatusBar - 1.0) ||
-                            ([wcls rangeOfString:@"StatusBar"].location != NSNotFound);
+        if ([wcls rangeOfString:@"CoverSheet"].location != NSNotFound ||
+            [wcls rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
+        BOOL statusWindow = ([wcls rangeOfString:@"StatusBar"].location != NSNotFound);
         if (!statusWindow) continue;
         NSInteger budget = 800;
         TEScanStatusBarTimeViews(w, YES, 1, &budget, &best);
@@ -3103,6 +3121,9 @@ static UIView *TEFindStatusBarTimeView(void) {
     NSInteger budget = 2500;
     for (UIWindow *w in wins) {
         if (!w || w == gTENetOverlayWindow || w == gTEBatteryOverlayWindow || w == gTEChargeOverlayWindow) continue;
+        NSString *wcls = NSStringFromClass([w class]) ?: @"";
+        if ([wcls rangeOfString:@"CoverSheet"].location != NSNotFound ||
+            [wcls rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
         if (budget <= 0) break;
         TEScanStatusBarTimeViews(w, NO, 1, &budget, &best);
     }
@@ -3120,85 +3141,9 @@ static BOOL TEStatusBarTimeViewLooksValid(UIView *v) {
     return NO;
 }
 
-static int gTEDiagSBStateCount = 0;
-
-static void TEDiagDumpSBState(void) {
-    gTEDiagSBStateCount++;
-    int diagTick = gTEDiagSBStateCount;
-    if (diagTick != 22) return;
-    NSMutableString *s = [NSMutableString string];
-    UIApplication *app = [UIApplication sharedApplication];
-    UIScene *scene = [app.connectedScenes anyObject];
-    if ([scene isKindOfClass:[UIWindowScene class]]) {
-        UIStatusBarManager *mgr = [(UIWindowScene *)scene statusBarManager];
-        [s appendFormat:@"MGR cls=%@ style=%ld hidden=%d frame=%@\n",
-         NSStringFromClass([mgr class]) ?: @"nil", (long)mgr.statusBarStyle, (int)mgr.isStatusBarHidden,
-         NSStringFromCGRect(mgr.statusBarFrame)];
-    }
-    SEL allWinSel = NSSelectorFromString(@"allWindowsIncludingInternalWindows:onlyVisibleWindows:");
-    NSArray *allWins = nil;
-    Class uiWindowCls = NSClassFromString(@"UIWindow");
-    if (uiWindowCls && [uiWindowCls respondsToSelector:allWinSel]) {
-        allWins = ((id (*)(id, SEL, BOOL, BOOL))objc_msgSend)(uiWindowCls, allWinSel, YES, NO);
-        [s appendFormat:@"ALLWINS count=%lu\n", (unsigned long)allWins.count];
-    }
-    int wi = 0;
-    for (UIWindow *w in allWins) {
-        if (![w isKindOfClass:[UIWindow class]]) continue;
-        [s appendFormat:@"AW[%d] %@ lvl=%.0f hid=%d a=%.2f key=%d f=%@ scene=%@ subs=%lu\n",
-         wi++, NSStringFromClass([w class]) ?: @"?", w.windowLevel, (int)w.hidden, w.alpha,
-         (int)w.isKeyWindow, NSStringFromCGRect(w.frame),
-         NSStringFromClass([w.windowScene class]) ?: @"nil", (unsigned long)w.subviews.count];
-    }
-    int c = 0, ww = 0;
-    for (UIWindow *w in allWins) {
-        if (![w isKindOfClass:[UIWindow class]]) continue;
-        NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
-        NSInteger visited = 0;
-        while (stack.count && visited < 30000) {
-            UIView *v = [stack lastObject];
-            [stack removeLastObject];
-            visited++;
-            NSString *cls = NSStringFromClass([v class]) ?: @"";
-            id text = TEViewTextValue(v);
-            id attrText = nil;
-            if ([v respondsToSelector:NSSelectorFromString(@"attributedText")]) {
-                id a = ((id (*)(id, SEL))objc_msgSend)(v, NSSelectorFromString(@"attributedText"));
-                if ([a respondsToSelector:NSSelectorFromString(@"string")]) {
-                    attrText = ((id (*)(id, SEL))objc_msgSend)(a, NSSelectorFromString(@"string"));
-                }
-            }
-            BOOL isClock = ([text isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(text)) ||
-                           ([attrText isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(attrText));
-            BOOL inter = isClock || [cls rangeOfString:@"StatusBar"].location != NSNotFound ||
-                         [cls rangeOfString:@"Time"].location != NSNotFound;
-            if (inter && c < 80) {
-                CGRect r = [v convertRect:v.bounds toView:nil];
-                UIColor *tc = TEViewTextColorValue(v);
-                [s appendFormat:@"V#%d %@ t=%@ at=%@ hid=%d a=%.2f r=%@ win=%@ whid=%d wlvl=%.0f vis=%d color=%@\n",
-                 ww, cls,
-                 [text isKindOfClass:[NSString class]] ? text : @"",
-                 [attrText isKindOfClass:[NSString class]] ? attrText : @"",
-                 (int)v.hidden, v.alpha, NSStringFromCGRect(r),
-                 v.window ? (NSStringFromClass([v.window class]) ?: @"?") : @"nil",
-                 v.window ? (int)v.window.hidden : -1,
-                 v.window ? v.window.windowLevel : -1.0,
-                 (int)TEViewVisibleForStatusBar(v), tc];
-                c++;
-            }
-            for (UIView *sub in v.subviews) [stack addObject:sub];
-        }
-        ww++;
-    }
-    [s appendFormat:@"interesting=%d\n", c];
-    CFPreferencesSetAppValue(CFSTR("__teDiagSB"), (__bridge CFStringRef)s,
-                             (__bridge CFStringRef)kTEPrefsDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
-}
-
 static void TEUpdateStatusBarTimeState(void) {
     UIView *cached = gTEStatusBarTimeView;
-    if (cached && !TEStatusBarTimeViewLooksValid(cached)) {
+    if (cached && (!TEStatusBarTimeViewLooksValid(cached) || !TEViewVisibleForStatusBar(cached))) {
         [gTEStatusBarTimeView release];
         gTEStatusBarTimeView = nil;
         cached = nil;
@@ -3219,7 +3164,6 @@ static void TEUpdateStatusBarTimeState(void) {
         if (gTEStatusBarTimeTextColor) { [gTEStatusBarTimeTextColor release]; gTEStatusBarTimeTextColor = nil; }
         if (gTEStatusBarTimeShadowColor) { [gTEStatusBarTimeShadowColor release]; gTEStatusBarTimeShadowColor = nil; }
         if (gTEStatusBarTimeWindowScene) { [gTEStatusBarTimeWindowScene release]; gTEStatusBarTimeWindowScene = nil; }
-        TEDiagDumpSBState();
         return;
     }
 
@@ -3245,6 +3189,13 @@ static void TEUpdateStatusBarTimeState(void) {
     CGSize shadowOffset = TEViewShadowOffsetValue(v);
     if (fabs(shadowOffset.width) > 8.0 || fabs(shadowOffset.height) > 8.0) shadowOffset = CGSizeZero;
 
+    // 锁屏 / 通知中心（CoverSheet）页面以大号白色时钟为主视觉，悬浮文字统一跟随为白色
+    if (TEOverlayCoverSheetPresented()) {
+        textColor = [UIColor whiteColor];
+        shadowColor = nil;
+        shadowOffset = CGSizeZero;
+    }
+
     [textColor retain];
     [gTEStatusBarTimeTextColor release];
     gTEStatusBarTimeTextColor = textColor;
@@ -3252,7 +3203,6 @@ static void TEUpdateStatusBarTimeState(void) {
     [gTEStatusBarTimeShadowColor release];
     gTEStatusBarTimeShadowColor = shadowColor;
     gTEStatusBarTimeShadowOffset = shadowOffset;
-    TEDiagDumpSBState();
 }
 
 static void TEApplyStatusBarTimeStyleToLabel(UILabel *label) {
@@ -3640,7 +3590,7 @@ static void TEUpdateNetworkOverlay(UIWindowScene *scene) {
     if (!window || !label) return;
     BOOL cover = TEOverlayCoverSheetPresented();
     BOOL showOnLock = TEPrefBool(kNetSpeedShowOnLockKey, YES);
-    BOOL visible = enabled && gTEStatusBarTimeVisible && (!cover || showOnLock);
+    BOOL visible = enabled && (cover ? showOnLock : gTEStatusBarTimeVisible);
     if (!visible) {
         window.hidden = YES;
         return;
@@ -3660,7 +3610,7 @@ static void TEUpdateBatteryOverlay(UIWindowScene *scene, TEBatteryMetrics metric
     if (!window || !label) return;
     BOOL cover = TEOverlayCoverSheetPresented();
     BOOL showOnLock = TEPrefBool(kBatteryInfoShowOnLockKey, YES);
-    BOOL visible = enabled && gTEStatusBarTimeVisible && (!cover || showOnLock);
+    BOOL visible = enabled && (cover ? showOnLock : gTEStatusBarTimeVisible);
     if (!visible) {
         window.hidden = YES;
         return;
@@ -3677,7 +3627,7 @@ static void TEUpdateChargeOverlay(UIWindowScene *scene, TEBatteryMetrics metrics
     BOOL plugged = (metrics.charging || metrics.externalConnected);
     BOOL cover = TEOverlayCoverSheetPresented();
     BOOL showOnLock = TEPrefBool(kChargePowerShowOnLockKey, YES);
-    BOOL visible = enabled && plugged && gTEStatusBarTimeVisible && (!cover || showOnLock);
+    BOOL visible = enabled && plugged && (cover ? showOnLock : gTEStatusBarTimeVisible);
     if (enabled && plugged) TECreateOverlayIfNeeded(TEStatusOverlayKindCharge, scene);
     UIWindow *window = TEExistingOverlayWindow(TEStatusOverlayKindCharge);
     UILabel *label = TEExistingOverlayLabel(TEStatusOverlayKindCharge);
