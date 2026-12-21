@@ -41,8 +41,7 @@ static NSString * const kPageDotKey      = @"pageDotTapLock";
 static NSString * const kVibrationKey    = @"shotVibrationLevel";
 
 static void TEPrefsRefreshOverlaySettingsUI(id controller);
-static void TEPrefsWillDisplayCellHook(id self, SEL _cmd, UITableView *tableView,
-                                      UITableViewCell *cell, NSIndexPath *indexPath);
+static void TEPrefsTableLayoutHook(id self, SEL _cmd);
 static void TEInstallOverlayPrefActions(Class psListCls);
 
 #pragma mark - 偏好读取
@@ -1226,14 +1225,9 @@ static void TEInstallPreferencesHooks(void) {
     TEHookClassSelector("PSListController", "setPreferenceValue:specifier:", (IMP)TEPrefsSetPreferenceValueHook);
     TEHookClassSelector("PSListController", "viewWillAppear:", (IMP)TEPrefsViewWillAppearHook);
     TEHookClassSelector("PSListController", "viewDidLoad", (IMP)TEPrefsViewDidLoadHook);
-    SEL willDisplaySel = NSSelectorFromString(@"tableView:willDisplayCell:forRowAtIndexPath:");
-    if (psListCls) {
-        if (class_getInstanceMethod(psListCls, willDisplaySel)) {
-            TEHookMethodOnClass(psListCls, willDisplaySel, (IMP)TEPrefsWillDisplayCellHook);
-        } else {
-            class_addMethod(psListCls, willDisplaySel, (IMP)TEPrefsWillDisplayCellHook, "v@:@@@");
-        }
-    }
+    // 不在 tableView:willDisplayCell: 里改 cell（iOS 16 设置滚动会触发 SIGSEGV）。
+    // 改为在 Preferences 进程内监听 UITableView layoutSubviews，安全地给可见 cell 挂载内嵌控件。
+    TEHookClassSelector("UITableView", "layoutSubviews", (IMP)TEPrefsTableLayoutHook);
     if (psListCls) TEInstallOverlayPrefActions(psListCls);
 }
 
@@ -3599,15 +3593,27 @@ static id TEPrefsSpecifierPropertyValue(id spec, NSString *key) {
 static id TEPrefsCellSpecifier(id cell) {
     if (!cell) return nil;
     SEL specSel = NSSelectorFromString(@"specifier");
-    if ([cell respondsToSelector:specSel]) {
-        id s = ((id (*)(id, SEL))objc_msgSend)(cell, specSel);
-        if (s) return s;
+    if (![cell respondsToSelector:specSel]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(cell, specSel);
+}
+
+static id TEPrefsControllerSpecifierAtIndexPath(id controller, NSIndexPath *indexPath) {
+    if (!controller || !indexPath) return nil;
+    SEL specSel = NSSelectorFromString(@"specifierAtIndexPath:");
+    if (![controller respondsToSelector:specSel]) return nil;
+    return ((id (*)(id, SEL, id))objc_msgSend)(controller, specSel, indexPath);
+}
+
+static BOOL TEPrefsControllerHasOverlayRows(id controller) {
+    SEL specsSel = NSSelectorFromString(@"specifiers");
+    if (!controller || ![controller respondsToSelector:specsSel]) return NO;
+    id specsObj = ((id (*)(id, SEL))objc_msgSend)(controller, specsSel);
+    if (![specsObj isKindOfClass:[NSArray class]]) return NO;
+    for (id spec in (NSArray *)specsObj) {
+        id keyObj = TEPrefsSpecifierPropertyValue(spec, @"key");
+        if ([keyObj isKindOfClass:[NSString class]] && TEPrefsInlineKindForKey((NSString *)keyObj) >= 0) return YES;
     }
-    @try {
-        return [cell valueForKey:@"specifier"];
-    } @catch (NSException *e) {
-        return nil;
-    }
+    return NO;
 }
 
 static void TEPrefsResetInlineCell(UITableViewCell *cell) {
@@ -3673,19 +3679,38 @@ static void TERefreshInlineViewsFromView(UIView *view) {
     }
 }
 
-static void TEPrefsWillDisplayCellHook(id self, SEL _cmd, UITableView *tableView,
-                                      UITableViewCell *cell, NSIndexPath *indexPath) {
-    IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (orig) ((void (*)(id, SEL, UITableView *, UITableViewCell *, NSIndexPath *))orig)(self, _cmd, tableView, cell, indexPath);
-    if (![cell isKindOfClass:[UITableViewCell class]]) return;
-    id spec = TEPrefsCellSpecifier(cell);
-    id keyObj = TEPrefsSpecifierPropertyValue(spec, @"key");
-    NSString *key = [keyObj isKindOfClass:[NSString class]] ? (NSString *)keyObj : nil;
-    if (key && TEPrefsInlineKindForKey(key) >= 0) {
-        TEPrefsAttachInlineViewToCell(cell, key);
-    } else {
-        TEPrefsResetInlineCell(cell);
+static BOOL gTEPrefsScanningInline = NO;
+
+static void TEPrefsScanVisibleInlineCells(id controller, UITableView *tableView) {
+    if (!controller || !tableView || gTEPrefsScanningInline) return;
+    NSArray *visible = tableView.visibleCells;
+    if (visible.count == 0) return;
+    gTEPrefsScanningInline = YES;
+    for (UITableViewCell *cell in visible) {
+        if (![cell isKindOfClass:[UITableViewCell class]]) continue;
+        NSIndexPath *ip = [tableView indexPathForCell:cell];
+        id spec = TEPrefsCellSpecifier(cell);
+        if (!spec && ip) spec = TEPrefsControllerSpecifierAtIndexPath(controller, ip);
+        id keyObj = TEPrefsSpecifierPropertyValue(spec, @"key");
+        NSString *key = [keyObj isKindOfClass:[NSString class]] ? (NSString *)keyObj : nil;
+        if (key && TEPrefsInlineKindForKey(key) >= 0) {
+            TEPrefsAttachInlineViewToCell(cell, key);
+        } else {
+            TEPrefsResetInlineCell(cell);
+        }
     }
+    gTEPrefsScanningInline = NO;
+}
+
+static void TEPrefsTableLayoutHook(id self, SEL _cmd) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    if (![self isKindOfClass:[UITableView class]]) return;
+    UITableView *tableView = (UITableView *)self;
+    id delegate = tableView.delegate;
+    if (![delegate isKindOfClass:[UIViewController class]]) return;
+    if (!TEPrefsControllerHasOverlayRows(delegate)) return;
+    TEPrefsScanVisibleInlineCells(delegate, tableView);
 }
 
 static void TEPrefsPickOverlayLayout(id controller, NSString *key, NSString *title) {
