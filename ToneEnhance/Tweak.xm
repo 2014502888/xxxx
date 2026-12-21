@@ -3122,19 +3122,89 @@ static BOOL TEStatusBarTimeViewLooksValid(UIView *v) {
 
 static int gTEDiagSBStateCount = 0;
 
+static void TEDiagAddMethods(NSString *label, Class cls, BOOL classMethods, NSString *filter, NSMutableString *s) {
+    if (!cls) return;
+    Class meta = classMethods ? object_getClass(cls) : cls;
+    unsigned int mc = 0;
+    Method *ml = class_copyMethodList(meta, &mc);
+    NSMutableString *out = [NSMutableString string];
+    for (unsigned int i = 0; i < mc; i++) {
+        NSString *mn = NSStringFromSelector(method_getName(ml[i]));
+        if (!filter || [mn rangeOfString:filter options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            [out appendFormat:@"%@ ", mn];
+        }
+    }
+    free(ml);
+    [s appendFormat:@"%@ %@: %@\n", label, NSStringFromClass(cls), out];
+}
+
 static void TEDiagDumpSBState(void) {
     gTEDiagSBStateCount++;
     int diagTick = gTEDiagSBStateCount;
-    if (diagTick != 15 && diagTick != 35) return;
+    if (diagTick != 15) return;
     NSMutableString *s = [NSMutableString string];
     UIApplication *app = [UIApplication sharedApplication];
-    [s appendFormat:@"tick=%d scenes=%lu\n", diagTick, (unsigned long)app.connectedScenes.count];
-    int wi = 0;
+    UIScene *scene = [app.connectedScenes anyObject];
+    if ([scene isKindOfClass:[UIWindowScene class]]) {
+        UIStatusBarManager *mgr = [(UIWindowScene *)scene statusBarManager];
+        [s appendFormat:@"STATUSBAR_MGR cls=%@ style=%ld hidden=%d frame=%@\n",
+         NSStringFromClass([mgr class]) ?: @"nil", (long)mgr.statusBarStyle, (int)mgr.isStatusBarHidden,
+         NSStringFromCGRect(mgr.statusBarFrame)];
+        [s appendFormat:@"SCENE_CLS %@ super=%@\n", NSStringFromClass([scene class]),
+         NSStringFromClass(class_getSuperclass([scene class]))];
+        unsigned int ic = 0;
+        Ivar *ivs = class_copyIvarList([scene class], &ic);
+        NSMutableString *ivout = [NSMutableString string];
+        for (unsigned int i = 0; i < ic; i++) {
+            NSString *inm = [NSString stringWithUTF8String:ivar_getName(ivs[i])] ?: @"";
+            if ([inm rangeOfString:@"status" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [inm rangeOfString:@"bar" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [inm rangeOfString:@"window" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                [ivout appendFormat:@"%@(%s) ", inm, ivar_getTypeEncoding(ivs[i])];
+            }
+        }
+        free(ivs);
+        [s appendFormat:@"SCENE_IVARS %@\n", ivout];
+        Class sup = class_getSuperclass([scene class]);
+        if (sup) {
+            ic = 0;
+            ivs = class_copyIvarList(sup, &ic);
+            [ivout setString:@""];
+            for (unsigned int i = 0; i < ic; i++) {
+                NSString *inm = [NSString stringWithUTF8String:ivar_getName(ivs[i])] ?: @"";
+                if ([inm rangeOfString:@"status" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                    [inm rangeOfString:@"bar" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                    [inm rangeOfString:@"window" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                    [ivout appendFormat:@"%@(%s) ", inm, ivar_getTypeEncoding(ivs[i])];
+                }
+            }
+            free(ivs);
+            [s appendFormat:@"SCENE_SUPER_IVARS %@: %@\n", NSStringFromClass(sup), ivout];
+        }
+    }
+    TEDiagAddMethods(@"UISCENE_CLS_METHODS", NSClassFromString(@"UIScene"), YES, @"scene", s);
+    TEDiagAddMethods(@"UIAPP_METHODS", NSClassFromString(@"UIApplication"), NO, @"window", s);
+    TEDiagAddMethods(@"UIWIN_CLS_METHODS", NSClassFromString(@"UIWindow"), YES, @"window", s);
+    TEDiagAddMethods(@"SCENE_METHODS", NSClassFromString(@"UIWindowScene"), NO, @"status", s);
+    Class uiSceneCls = NSClassFromString(@"UIScene");
+    SEL scenesSel = NSSelectorFromString(@"_scenesIncludingInternal:");
+    if (uiSceneCls && [uiSceneCls respondsToSelector:scenesSel]) {
+        NSArray *allScenes = ((id (*)(id, SEL, BOOL))objc_msgSend)(uiSceneCls, scenesSel, YES);
+        [s appendFormat:@"ALLSCENES count=%lu\n", (unsigned long)allScenes.count];
+        int si = 0;
+        for (UIScene *sc in allScenes) {
+            [s appendFormat:@"  S[%d] %@ state=%ld windows=%lu\n", si++,
+             NSStringFromClass([sc class]) ?: @"?", (long)sc.activationState,
+             (unsigned long)([sc isKindOfClass:[UIWindowScene class]] ? [(UIWindowScene *)sc windows].count : 0)];
+        }
+    } else {
+        [s appendFormat:@"ALLSCENES selector missing\n"];
+    }
     NSArray *wins = TEAllWindowsIncludingScenes();
+    int wi = 0;
     for (UIWindow *w in wins) {
-        [s appendFormat:@"W[%d] %@ lvl=%.0f hid=%d a=%.2f key=%d rootVC=%@ subs=%lu\n",
-         wi++, NSStringFromClass([w class]) ?: @"?", w.windowLevel, (int)w.hidden, w.alpha,
-         (int)w.isKeyWindow, w.rootViewController ? (NSStringFromClass([w.rootViewController class]) ?: @"?") : @"nil",
+        [s appendFormat:@"W[%d] %@ lvl=%.0f hid=%d a=%.2f key=%d subs=%lu\n", wi++,
+         NSStringFromClass([w class]) ?: @"?", w.windowLevel, (int)w.hidden, w.alpha, (int)w.isKeyWindow,
          (unsigned long)w.subviews.count];
     }
     UIView *tv = gTEStatusBarTimeView;
@@ -3142,47 +3212,22 @@ static void TEDiagDumpSBState(void) {
      tv ? (NSStringFromClass([tv class]) ?: @"?") : @"nil", tv ? TEViewTextValue(tv) : @"",
      (int)gTEStatusBarTimeVisible, tv.window ? (NSStringFromClass([tv.window class]) ?: @"?") : @"nil",
      gTEStatusBarTimeWindowLevel];
-    int c = 0, ww = 0;
-    for (UIWindow *w in wins) {
-        NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
-        NSInteger visited = 0;
-        while (stack.count && visited < 30000) {
-            UIView *v = [stack lastObject];
-            [stack removeLastObject];
-            visited++;
-            NSString *cls = NSStringFromClass([v class]) ?: @"";
-            id text = TEViewTextValue(v);
-            id attrText = nil;
-            if ([v respondsToSelector:NSSelectorFromString(@"attributedText")]) {
-                id a = ((id (*)(id, SEL))objc_msgSend)(v, NSSelectorFromString(@"attributedText"));
-                if ([a respondsToSelector:NSSelectorFromString(@"string")]) {
-                    attrText = ((id (*)(id, SEL))objc_msgSend)(a, NSSelectorFromString(@"string"));
-                }
+    [s appendFormat:@"CLASSES_STATUS: "];
+    int numClasses = objc_getClassList(NULL, 0);
+    if (numClasses > 0) {
+        Class *classes = (Class *)malloc(sizeof(Class) * numClasses);
+        numClasses = objc_getClassList(classes, numClasses);
+        NSMutableString *cs = [NSMutableString string];
+        for (int i = 0; i < numClasses; i++) {
+            NSString *cn = NSStringFromClass(classes[i]);
+            if ([cn rangeOfString:@"StatusBar" options:NSCaseInsensitiveSearch].location != NSNotFound &&
+                ([cn hasPrefix:@"SB"] || [cn hasPrefix:@"_SB"])) {
+                [cs appendFormat:@"%@ ", cn];
             }
-            BOOL isClock = ([text isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(text)) ||
-                           ([attrText isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(attrText));
-            BOOL inter = isClock || [cls rangeOfString:@"StatusBar"].location != NSNotFound ||
-                         [cls rangeOfString:@"Time"].location != NSNotFound ||
-                         [cls rangeOfString:@"String"].location != NSNotFound ||
-                         [cls rangeOfString:@"Clock"].location != NSNotFound;
-            if (inter && c < 100) {
-                CGRect r = [v convertRect:v.bounds toView:nil];
-                [s appendFormat:@"V#%d %@ t=%@ at=%@ hid=%d a=%.2f b=%@ r=%@ win=%@ whid=%d wlvl=%.0f vis=%d\n",
-                 ww, cls,
-                 [text isKindOfClass:[NSString class]] ? text : @"",
-                 [attrText isKindOfClass:[NSString class]] ? attrText : @"",
-                 (int)v.hidden, v.alpha, NSStringFromCGRect(v.bounds), NSStringFromCGRect(r),
-                 v.window ? (NSStringFromClass([v.window class]) ?: @"?") : @"nil",
-                 v.window ? (int)v.window.hidden : -1,
-                 v.window ? v.window.windowLevel : -1.0,
-                 (int)TEViewVisibleForStatusBar(v)];
-                c++;
-            }
-            for (UIView *sub in v.subviews) [stack addObject:sub];
         }
-        ww++;
+        free(classes);
+        [s appendFormat:@"%@\n", cs];
     }
-    [s appendFormat:@"interesting=%d\n", c];
     CFPreferencesSetAppValue(CFSTR("__teDiagSB"), (__bridge CFStringRef)s,
                              (__bridge CFStringRef)kTEPrefsDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
