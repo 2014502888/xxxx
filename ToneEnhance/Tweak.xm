@@ -3209,6 +3209,7 @@ static void TEPrefsPresentStylePanel(id controller, TEStatusOverlayKind kind) {
 }
 
 static void TERefreshInlineViewsFromView(UIView *view);
+static NSString *TEPrefsSpecifierActionName(id spec);
 
 static UILabel *TECreateInlineLabel(UIFont *font, UIColor *color, NSTextAlignment alignment) {
     UILabel *l = [[[UILabel alloc] initWithFrame:CGRectZero] autorelease];
@@ -3310,12 +3311,11 @@ static void TELayoutInlinePill(UIView *pill) {
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 
         UIColor *primary = [UIColor labelColor];
-        UIColor *secondary = [UIColor secondaryLabelColor];
 
         _posLabel = [TECreateInlineLabel([UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold], primary, NSTextAlignmentLeft) retain];
-        _stepValueLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular], secondary, NSTextAlignmentRight) retain];
-        _fontValueLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular], secondary, NSTextAlignmentRight) retain];
-        _weightValueLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular], secondary, NSTextAlignmentRight) retain];
+        _stepValueLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular], primary, NSTextAlignmentRight) retain];
+        _fontValueLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular], primary, NSTextAlignmentRight) retain];
+        _weightValueLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular], primary, NSTextAlignmentRight) retain];
         [self addSubview:_posLabel];
         [self addSubview:_stepValueLabel];
         [self addSubview:_fontValueLabel];
@@ -3405,15 +3405,13 @@ static void TELayoutInlinePill(UIView *pill) {
         b.frame = CGRectMake(left + i * (bw + gap), 45.0, bw, 32.0);
     }
 
-    // 第 3 行：Npt字号 −+   N加粗 −+
-    CGFloat labelW = 74.0, smallPillW = 64.0, pairGap = 4.0, groupGap = 16.0;
-    CGFloat total = labelW + pairGap + smallPillW + groupGap + labelW + pairGap + smallPillW;
-    CGFloat gx = MAX(left, floor((w - total) * 0.5));
-    _fontValueLabel.frame = CGRectMake(gx, 86.0, labelW, 28.0);
-    _fontPill.frame = CGRectMake(gx + labelW + pairGap, 86.0, smallPillW, 28.0);
-    CGFloat wx = gx + labelW + pairGap + smallPillW + groupGap;
-    _weightValueLabel.frame = CGRectMake(wx, 86.0, labelW, 28.0);
-    _weightPill.frame = CGRectMake(wx + labelW + pairGap, 86.0, smallPillW, 28.0);
+    // 第 3 行：Npt字号 −+（靠左）   N加粗 −+（靠右）
+    CGFloat labelW = 74.0, smallPillW = 64.0, pairGap = 4.0;
+    _fontValueLabel.frame = CGRectMake(left, 86.0, labelW, 28.0);
+    _fontPill.frame = CGRectMake(left + labelW + pairGap, 86.0, smallPillW, 28.0);
+    CGFloat weightPillX = right - smallPillW;
+    _weightPill.frame = CGRectMake(weightPillX, 86.0, smallPillW, 28.0);
+    _weightValueLabel.frame = CGRectMake(weightPillX - pairGap - labelW, 86.0, labelW, 28.0);
 
     TELayoutInlinePill(_stepPill);
     TELayoutInlinePill(_fontPill);
@@ -3477,6 +3475,7 @@ static void TELayoutInlinePill(UIView *pill) {
     TEStatusOverlayKind _kind;
     NSString *_prefKey;
     NSString *_defaultValue;
+    NSString *_placeholderText;
     UILabel *_titleLabel;
     UITextField *_field;
 }
@@ -3492,24 +3491,29 @@ static void TELayoutInlinePill(UIView *pill) {
     if (self) {
         _kind = kind;
         NSString *title = @"";
+        NSString *placeholder = @"";
         if (kind == TEStatusOverlayKindNetwork) {
             _prefKey = [kNetPrefixKey copy];
             _defaultValue = [@"↑,↓" copy];
             title = @"网速前缀标识：";
+            placeholder = @"标识以英文下的，进行分割";
         } else if (kind == TEStatusOverlayKindBattery) {
             _prefKey = [kBatteryPrefixKey copy];
             _defaultValue = [@"温度,电流" copy];
             title = @"电池前缀标识：";
+            placeholder = @"标识以英文下的，进行分割";
         } else {
             _prefKey = [kChargePowerPrefixKey copy];
             _defaultValue = [@"充电" copy];
             title = @"充电前缀标识：";
+            placeholder = @"充电时显示文案";
         }
+        _placeholderText = [placeholder copy];
         self.backgroundColor = [UIColor clearColor];
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 
         _titleLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular],
-                                           [UIColor secondaryLabelColor], NSTextAlignmentLeft) retain];
+                                           [UIColor labelColor], NSTextAlignmentLeft) retain];
         _titleLabel.text = title;
         [self addSubview:_titleLabel];
 
@@ -3525,7 +3529,8 @@ static void TELayoutInlinePill(UIView *pill) {
         _field.autocapitalizationType = UITextAutocapitalizationTypeNone;
         _field.spellCheckingType = UITextSpellCheckingTypeNo;
         _field.returnKeyType = UIReturnKeyDone;
-        _field.placeholder = _defaultValue;
+        _field.attributedPlaceholder = [[[NSAttributedString alloc] initWithString:_placeholderText
+                                                                       attributes:@{NSForegroundColorAttributeName: [UIColor placeholderTextColor]}] autorelease];
         UIView *pad = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, 8.0, 30.0)];
         _field.leftView = pad;
         _field.leftViewMode = UITextFieldViewModeAlways;
@@ -3541,6 +3546,7 @@ static void TELayoutInlinePill(UIView *pill) {
 - (void)dealloc {
     [_prefKey release];
     [_defaultValue release];
+    [_placeholderText release];
     [_titleLabel release];
     [_field release];
     [super dealloc];
@@ -3715,6 +3721,13 @@ static void TEPrefsScanVisibleInlineCells(id controller, UITableView *tableView)
         NSIndexPath *ip = [tableView indexPathForCell:cell];
         id spec = TEPrefsCellSpecifier(cell);
         if (!spec && ip) spec = TEPrefsControllerSpecifierAtIndexPath(controller, ip);
+        NSString *action = TEPrefsSpecifierActionName(spec);
+        if ([action isEqualToString:@"te_netLayoutPick"] ||
+            [action isEqualToString:@"te_battLayoutPick"]) {
+            UIColor *pickColor = [UIColor labelColor];
+            if ([cell respondsToSelector:@selector(textLabel)]) cell.textLabel.textColor = pickColor;
+            if ([cell respondsToSelector:@selector(detailTextLabel)]) cell.detailTextLabel.textColor = pickColor;
+        }
         id keyObj = TEPrefsSpecifierPropertyValue(spec, @"key");
         NSString *key = [keyObj isKindOfClass:[NSString class]] ? (NSString *)keyObj : nil;
         if (key && TEPrefsInlineKindForKey(key) >= 0) {
