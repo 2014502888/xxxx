@@ -5583,7 +5583,12 @@ static void TEDiagLog(NSString *fmt, ...) {
     va_start(ap, fmt);
     NSString *s = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
-    syslog(LOG_INFO, "TEDIAG %s", s.UTF8String);
+    FILE *fp = fopen("/tmp/te_diag.log", "a");
+    if (fp) {
+        fprintf(fp, "%.3f %s\n", CFAbsoluteTimeGetCurrent(), s.UTF8String);
+        fclose(fp);
+    }
+    NSLog(@"[TEDIAG] %@", s);
     [s release];
 }
 
