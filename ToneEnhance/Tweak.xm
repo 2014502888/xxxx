@@ -3863,8 +3863,49 @@ static void TECheckStatusBarChange(void) {
     TEOverlayTick();
 }
 
+static void TEAppendDiagView(NSMutableString *out, UIView *v, int depth) {
+    if (!v || depth > 9) return;
+    NSString *cls = NSStringFromClass([v class]);
+    NSString *pad = [@"" stringByPaddingToLength:(NSUInteger)(depth * 2) withString:@" " startingAtIndex:0];
+    [out appendFormat:@"%@%@ f=(%.1f,%.1f,%.1f,%.1f) h=%d a=%.2f clip=%d\n", pad, cls,
+     v.frame.origin.x, v.frame.origin.y, v.frame.size.width, v.frame.size.height,
+     v.hidden ? 1 : 0, v.alpha, v.clipsToBounds ? 1 : 0];
+    if ([cls containsString:@"StatusBar"]) {
+        NSMutableString *chain = [NSMutableString string];
+        UIResponder *r = v.nextResponder;
+        int n = 0;
+        while (r && n < 8) {
+            [chain appendFormat:@"%@>", NSStringFromClass([r class])];
+            r = r.nextResponder; n++;
+        }
+        [out appendFormat:@"%@  next=%@\n", pad, chain];
+    }
+    if ([v isKindOfClass:[UILabel class]]) {
+        UILabel *l = (UILabel *)v;
+        [out appendFormat:@"%@  text=%@ color=%@\n", pad, l.text ?: @"", l.textColor];
+    }
+    for (UIView *sub in v.subviews) TEAppendDiagView(out, sub, depth + 1);
+}
+
+static void TEDiagDumpStatusBarTree(void) {
+    NSMutableString *out = [NSMutableString string];
+    [out appendFormat:@"FRONT=%@\n", [[NSBundle mainBundle] bundleIdentifier]];
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        if (!w) continue;
+        NSMutableString *tmp = [NSMutableString string];
+        TEAppendDiagView(tmp, w, 0);
+        if ([tmp containsString:@"StatusBar"] || [tmp containsString:@"CoverSheet"] || [tmp containsString:@"ControlCenter"]) {
+            [out appendString:tmp];
+            [out appendString:@"----\n"];
+        }
+    }
+    CFPreferencesSetAppValue(CFSTR("__teDiagTree"), (__bridge CFStringRef)out, (__bridge CFStringRef)kTEPrefsDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
+}
+
 static void TEOverlayTick(void) {
     CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
+    TEDiagDumpStatusBarTree();
     TEUpdateNetworkSpeedSample();
     TEUpdateStatusBarTimeState();
 
