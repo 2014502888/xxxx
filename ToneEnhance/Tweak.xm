@@ -4646,8 +4646,14 @@ static void TEUpdateStatusBarTimeState(void) {
             textColor = [UIColor whiteColor];
         } else if (fgColor && TEUIColorUsable(fgColor)) {
             textColor = fgColor;
+        } else if (style == UIStatusBarStyleLightContent) {
+            textColor = [UIColor whiteColor];
+        } else if (style == UIStatusBarStyleDarkContent) {
+            textColor = [UIColor blackColor];
         } else {
-            textColor = (style == 1) ? [UIColor whiteColor] : [UIColor blackColor];
+            // iOS 13+ 默认样式（UIStatusBarStyleDefault=0）会随系统浅/深色自动切换文字颜色；
+            // 不能固定用黑色，否则深色模式下 App 内状态栏文字（白图标）位置会看不见。
+            textColor = [UIColor labelColor];
         }
         gTEStatusBarTimeVisible = visible;
         gTEStatusBarTimeWindowLevel = UIWindowLevelStatusBar;
@@ -4671,7 +4677,9 @@ static void TEUpdateStatusBarTimeState(void) {
         UIColor *textColor = nil;
         if (mgr) {
             hidden2 = mgr.isStatusBarHidden || (mgr.statusBarFrame.size.height <= 0.5);
-            textColor = (mgr.statusBarStyle == UIStatusBarStyleLightContent) ? [UIColor whiteColor] : [UIColor blackColor];
+            if (mgr.statusBarStyle == UIStatusBarStyleLightContent) textColor = [UIColor whiteColor];
+            else if (mgr.statusBarStyle == UIStatusBarStyleDarkContent) textColor = [UIColor blackColor];
+            else textColor = [UIColor labelColor];
         }
         if (cover) textColor = [UIColor whiteColor];
         gTEStatusBarTimeVisible = (mgr != nil) && !hidden2;
@@ -5688,6 +5696,10 @@ static void TEDiagDumpView(UIView *v, NSInteger depth, NSInteger maxDepth, NSInt
     if ([t isKindOfClass:[NSString class]] && [(NSString *)t length] > 0 && [(NSString *)t length] < 40) {
         NSString *flat = [(NSString *)t stringByReplacingOccurrencesOfString:@"\n" withString:@"\\n"];
         extra = [NSString stringWithFormat:@" text=%@", flat];
+    }
+    if ([v isKindOfClass:[UILabel class]]) {
+        UIColor *tc = ((UILabel *)v).textColor;
+        extra = [extra stringByAppendingFormat:@" tc=%@", TEColorSignature(tc)];
     }
     NSMutableString *pad = [NSMutableString string];
     for (NSInteger i = 0; i < depth; i++) [pad appendString:@"  "];
