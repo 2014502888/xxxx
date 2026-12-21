@@ -4796,7 +4796,6 @@ typedef struct {
     UIColor *origTextColor;
     UIColor *origShadowColor;
     CGSize origShadowOffset;
-    CGFloat origAlpha;
     CFAbsoluteTime lastSeen;
     BOOL hiddenByUs;
 } TENativeClockEntry;
@@ -4821,10 +4820,6 @@ static TENativeClockEntry *TENativeClockEntryForView(UIView *v, BOOL create) {
                 SEL restoreC = NSSelectorFromString(@"setTextColor:");
                 if ([old respondsToSelector:restoreC] && gTENativeClocks[i].origTextColor) {
                     ((void (*)(id, SEL, id))objc_msgSend)(old, restoreC, gTENativeClocks[i].origTextColor);
-                }
-                SEL restoreA = NSSelectorFromString(@"setAlpha:");
-                if ([old respondsToSelector:restoreA]) {
-                    ((void (*)(id, SEL, CGFloat))objc_msgSend)(old, restoreA, gTENativeClocks[i].origAlpha > 0.01 ? gTENativeClocks[i].origAlpha : 1.0);
                 }
             }
             [gTENativeClocks[i].origTextColor release];
@@ -4854,10 +4849,6 @@ static TENativeClockEntry *TENativeClockEntryForView(UIView *v, BOOL create) {
             if ([old respondsToSelector:setC] && gTENativeClocks[slot].origTextColor) {
                 ((void (*)(id, SEL, id))objc_msgSend)(old, setC, gTENativeClocks[slot].origTextColor);
             }
-            SEL setA = NSSelectorFromString(@"setAlpha:");
-            if ([old respondsToSelector:setA]) {
-                ((void (*)(id, SEL, CGFloat))objc_msgSend)(old, setA, gTENativeClocks[slot].origAlpha > 0.01 ? gTENativeClocks[slot].origAlpha : 1.0);
-            }
         }
         [gTENativeClocks[slot].origTextColor release];
         [gTENativeClocks[slot].origShadowColor release];
@@ -4872,13 +4863,6 @@ static TENativeClockEntry *TENativeClockEntryForView(UIView *v, BOOL create) {
     e->origTextColor = [TEViewTextColorValue(v) retain];
     e->origShadowColor = [TEViewShadowColorValue(v) retain];
     e->origShadowOffset = TEViewShadowOffsetValue(v);
-    SEL alphaSel = NSSelectorFromString(@"alpha");
-    if ([v respondsToSelector:alphaSel]) {
-        CGFloat a = ((CGFloat (*)(id, SEL))objc_msgSend)(v, alphaSel);
-        e->origAlpha = (a > 0.01) ? a : 1.0;
-    } else {
-        e->origAlpha = 1.0;
-    }
     return e;
 }
 
@@ -4989,12 +4973,6 @@ static void TEApplyNativeClockHiding(BOOL hide) {
                     ((void (*)(id, SEL, CGSize))objc_msgSend)(v, setShadowOffsetSel, zero);
                 }
             }
-            // 仅靠 textColor=clear 在富文本/系统刷新样式时可能露出原生时间；
-            // 再把原生时钟文本视图 alpha 压到 0，保留占位但完全不显示。
-            SEL setAlphaSel = NSSelectorFromString(@"setAlpha:");
-            if ([v respondsToSelector:setAlphaSel]) {
-                ((void (*)(id, SEL, CGFloat))objc_msgSend)(v, setAlphaSel, 0.0);
-            }
         } else if (e->hiddenByUs) {
             if ([v respondsToSelector:setTextColorSel] && e->origTextColor) {
                 ((void (*)(id, SEL, id))objc_msgSend)(v, setTextColorSel, e->origTextColor);
@@ -5004,10 +4982,6 @@ static void TEApplyNativeClockHiding(BOOL hide) {
             }
             if ([v respondsToSelector:setShadowOffsetSel]) {
                 ((void (*)(id, SEL, CGSize))objc_msgSend)(v, setShadowOffsetSel, e->origShadowOffset);
-            }
-            SEL setAlphaSel = NSSelectorFromString(@"setAlpha:");
-            if ([v respondsToSelector:setAlphaSel]) {
-                ((void (*)(id, SEL, CGFloat))objc_msgSend)(v, setAlphaSel, e->origAlpha > 0.01 ? e->origAlpha : 1.0);
             }
             e->hiddenByUs = NO;
         }
@@ -5653,8 +5627,7 @@ static void TEForceNativeClockHiddenIfNeeded(id self) {
     id t = TEViewTextValue(self);
     if (![t isKindOfClass:[NSString class]]) return;
     if (!TETextLooksLikeStatusBarClock(t)) return;
-    TENativeClockEntry *entry = TENativeClockEntryForView(self, YES);
-    if (entry) entry->hiddenByUs = YES;
+    TENativeClockEntryForView(self, YES);
     SEL setC = NSSelectorFromString(@"setTextColor:");
     if ([self respondsToSelector:setC]) {
         ((void (*)(id, SEL, id))objc_msgSend)(self, setC, [UIColor clearColor]);
@@ -5662,10 +5635,6 @@ static void TEForceNativeClockHiddenIfNeeded(id self) {
     SEL setSC = NSSelectorFromString(@"setShadowColor:");
     if ([self respondsToSelector:setSC]) {
         ((void (*)(id, SEL, id))objc_msgSend)(self, setSC, [UIColor clearColor]);
-    }
-    SEL setA = NSSelectorFromString(@"setAlpha:");
-    if ([self respondsToSelector:setA]) {
-        ((void (*)(id, SEL, CGFloat))objc_msgSend)(self, setA, 0.0);
     }
 }
 
@@ -5697,24 +5666,6 @@ static void TEStatusBarStringSetAttributedTextHook(id self, SEL _cmd, id text) {
     TEForceNativeClockHiddenIfNeeded(self);
 }
 
-static void TEStatusBarStringSetAlphaHook(id self, SEL _cmd, CGFloat alpha) {
-    IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (!orig) return;
-    if (gTETimeFeatureEnabled) {
-        id t = TEViewTextValue(self);
-        if ([t isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(t)) {
-            TENativeClockEntry *e = TENativeClockEntryForView(self, YES);
-            if (e && !e->hiddenByUs) {
-                if (alpha > 0.01) e->origAlpha = alpha;
-                e->hiddenByUs = YES;
-            }
-            ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, 0.0);
-            return;
-        }
-    }
-    ((void (*)(id, SEL, CGFloat))orig)(self, _cmd, alpha);
-}
-
 static void TEStatusBarStringApplyStyleHook(id self, SEL _cmd, id attrs) {
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, attrs);
@@ -5740,12 +5691,10 @@ static void TEInstallStatusBarStringHooks(void) {
         SEL setC = NSSelectorFromString(@"setTextColor:");
         SEL setT = NSSelectorFromString(@"setText:");
         SEL setA = NSSelectorFromString(@"setAttributedText:");
-        SEL setAlphaS = NSSelectorFromString(@"setAlpha:");
         SEL applyS = NSSelectorFromString(@"applyStyleAttributes:");
         if (class_getInstanceMethod(cls, setC)) TEHookMethodOnClass(cls, setC, (IMP)TEStatusBarStringSetTextColorHook);
         if (class_getInstanceMethod(cls, setT)) TEHookMethodOnClass(cls, setT, (IMP)TEStatusBarStringSetTextHook);
         if (class_getInstanceMethod(cls, setA)) TEHookMethodOnClass(cls, setA, (IMP)TEStatusBarStringSetAttributedTextHook);
-        if (class_getInstanceMethod(cls, setAlphaS)) TEHookMethodOnClass(cls, setAlphaS, (IMP)TEStatusBarStringSetAlphaHook);
         if (class_getInstanceMethod(cls, applyS)) TEHookMethodOnClass(cls, applyS, (IMP)TEStatusBarStringApplyStyleHook);
     }
     free(classes);
