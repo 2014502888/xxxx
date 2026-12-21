@@ -3784,6 +3784,33 @@ static void TEPrefsResetPickCellStyle(UITableViewCell *cell) {
     }
 }
 
+static UISwitch *TEPrefsFindSwitchInView(UIView *view) {
+    if (!view) return nil;
+    if ([view isKindOfClass:[UISwitch class]]) return (UISwitch *)view;
+    for (UIView *sub in view.subviews) {
+        UISwitch *found = TEPrefsFindSwitchInView(sub);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static CGFloat TEPrefsPickValueRightEdge(UITableViewCell *cell) {
+    CGFloat cvW = cell.contentView.bounds.size.width;
+    CGFloat fallback = cvW - 16.0;
+    UIView *sv = cell.superview;
+    while (sv && ![sv isKindOfClass:[UITableView class]]) sv = sv.superview;
+    if (![sv isKindOfClass:[UITableView class]]) return fallback;
+    UITableView *tv = (UITableView *)sv;
+    for (UITableViewCell *c in tv.visibleCells) {
+        if (![c isKindOfClass:[UITableViewCell class]] || c == cell) continue;
+        UISwitch *sw = TEPrefsFindSwitchInView(c);
+        if (!sw) continue;
+        CGRect r = [sw convertRect:sw.bounds toView:cell.contentView];
+        if (r.size.width > 1.0 && r.origin.x > cvW * 0.5) return r.origin.x + r.size.width;
+    }
+    return fallback;
+}
+
 static void TEPrefsApplyPickCellAttributedStyle(UITableViewCell *cell) {
     if (![cell respondsToSelector:@selector(textLabel)]) return;
     UILabel *label = cell.textLabel;
@@ -3822,12 +3849,11 @@ static void TEPrefsApplyPickCellAttributedStyle(UITableViewCell *cell) {
     [cell.contentView bringSubviewToFront:val];
 
     CGFloat valueW = ceil([value sizeWithAttributes:@{NSFontAttributeName: font}].width) + 2.0;
-    CGFloat cvW = cell.contentView.bounds.size.width;
     CGFloat cvH = cell.contentView.bounds.size.height;
     CGFloat textH = ceil(font.lineHeight);
     CGFloat y = cvH > 1.0 ? floor((cvH - textH) * 0.5) : 11.0;
-    // 选项值最右一个字紧贴卡片右边缘（右侧只留 4pt）
-    CGFloat rightEdge = cvW - 4.0;
+    // 选项值右边缘与同一张表里的开关（UISwitch）右侧对齐；找不到开关时按 16pt 右边距
+    CGFloat rightEdge = TEPrefsPickValueRightEdge(cell);
     val.frame = CGRectMake(MAX(label.frame.origin.x + 8.0, rightEdge - valueW), y, valueW, textH);
 }
 
@@ -5375,17 +5401,43 @@ static UIView *TEOverlayHostFromStatusBarModern(UIView *modern) {
     return modern;
 }
 
-static UIView *TEFindStatusBarModernDeep(UIView *root) {
+static BOOL TEStatusBarModernChainVisible(UIView *modern, UIWindow *win) {
+    if (!modern || !win) return NO;
+    if (modern.window != win) return NO;
+    if (win.hidden || win.layer.hidden || win.alpha <= 0.01) return NO;
+    for (UIView *cur = modern; cur; cur = cur.superview) {
+        if (cur.hidden || cur.alpha <= 0.01) return NO;
+        CALayer *ly = cur.layer;
+        if (ly.hidden || ly.opacity <= 0.01) return NO;
+        if (cur == win) break;
+    }
+    CGRect r = [modern convertRect:modern.bounds toView:nil];
+    CGSize screen = TEOverlayScreenSize();
+    if (r.size.width < 20.0 || r.size.height < 8.0) return NO;
+    if (!CGRectIntersectsRect(r, CGRectMake(0.0, 0.0, screen.width, screen.height))) return NO;
+    return YES;
+}
+
+static UIView *TEFindVisibleStatusBarModernDeep(UIView *root, UIWindow *win, NSInteger *outCount) {
+    if (outCount) *outCount = 0;
     if (!root) return nil;
     NSMutableArray *queue = [NSMutableArray arrayWithObject:root];
     NSUInteger head = 0;
+    NSInteger count = 0;
     while (head < queue.count && head < 40000) {
         UIView *v = (UIView *)[queue objectAtIndex:head];
         head++;
         NSString *cls = NSStringFromClass([v class]) ?: @"";
-        if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) return v;
+        if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) {
+            count++;
+            if (TEStatusBarModernChainVisible(v, win)) {
+                if (outCount) *outCount = count;
+                return v;
+            }
+        }
         for (UIView *sub in v.subviews) [queue addObject:sub];
     }
+    if (outCount) *outCount = count;
     return nil;
 }
 
@@ -5414,22 +5466,15 @@ static UIView *TEFindStatusBarHostView(void) {
         if (modern) return TEOverlayHostFromStatusBarModern(modern);
     }
     if (switcherWin) {
-        UIView *modern = TEFindStatusBarModernDeep(switcherWin);
-        if (modern) {
-            static UIView *sLastSwModern = nil;
-            if (modern != sLastSwModern) {
-                sLastSwModern = modern;
-                NSMutableString *chain = [NSMutableString string];
-                for (UIView *a = modern; a; a = a.superview) {
-                    [chain appendFormat:@"%@[h=%d a=%.2f lh=%d lo=%.2f]<- ",
-                     NSStringFromClass([a class]) ?: @"?",
-                     a.hidden ? 1 : 0, a.alpha, a.layer.hidden ? 1 : 0, a.layer.opacity];
-                    if (a == switcherWin) break;
-                }
-                TEDiagLog(@"SWMODERN winH=%d winLH=%d chain=%@", switcherWin.hidden ? 1 : 0, switcherWin.layer.hidden ? 1 : 0, chain);
-            }
-            return TEOverlayHostFromStatusBarModern(modern);
+        NSInteger swCount = 0;
+        UIView *modern = TEFindVisibleStatusBarModernDeep(switcherWin, switcherWin, &swCount);
+        static NSInteger sLastSwKey = -1;
+        NSInteger swKey = swCount * 2 + (modern ? 1 : 0);
+        if (swKey != sLastSwKey) {
+            sLastSwKey = swKey;
+            TEDiagLog(@"SWMODERN count=%ld visible=%d", (long)swCount, modern ? 1 : 0);
         }
+        if (modern) return TEOverlayHostFromStatusBarModern(modern);
     }
     return nil;
 }
@@ -5709,6 +5754,28 @@ static void TERefreshOverlayVisibilityAndStyle(void) {
     // 去掉按控制中心状态切换 hidden 后，收起控制中心时内容会跟原生电池/WiFi 同步淡入，不再延迟出现。
     BOOL showNow = showAny;
     if (gTEOverlayContentView) gTEOverlayContentView.hidden = !showNow;
+
+    // v2.7.22 TEMP DIAG: 记录覆盖层容器可见性状态变化（排查控制中心/深浅切换后延迟出现）
+    if (gTEOverlayContentView) {
+        static NSString *sLastOvKey = nil;
+        UIView *cv = gTEOverlayContentView;
+        UIView *sv = cv.superview;
+        NSString *key = [NSString stringWithFormat:@"h=%d sv=%@ svh=%d sva=%.2f svlh=%d svlo=%.2f win=%@ wina=%.2f f=%@ cover=%d",
+                         cv.hidden ? 1 : 0,
+                         sv ? (NSStringFromClass([sv class]) ?: @"?") : @"nil",
+                         sv ? (sv.hidden ? 1 : 0) : -1,
+                         sv ? sv.alpha : -1.0,
+                         sv ? (sv.layer.hidden ? 1 : 0) : -1,
+                         sv ? sv.layer.opacity : -1.0,
+                         cv.window ? (NSStringFromClass([cv.window class]) ?: @"?") : @"nil",
+                         cv.window ? cv.window.alpha : -1.0,
+                         NSStringFromCGRect(cv.frame), cover ? 1 : 0];
+        if (!sLastOvKey || ![key isEqualToString:sLastOvKey]) {
+            [sLastOvKey release];
+            sLastOvKey = [key copy];
+            TEDiagLog(@"OVSTATE %@", key);
+        }
+    }
 }
 
 static void TECommitStatusBarSignature(void) {
