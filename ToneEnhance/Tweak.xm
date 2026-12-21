@@ -38,36 +38,25 @@ extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
 
 static void TEDbgLog(const char *fmt, ...) {
     static int sCount = 0;
-    static int sPathIdx = -1;
-    if (sCount >= 4000) return;
+    static NSMutableString *sLog = nil;
+    static dispatch_once_t sOnce;
+    dispatch_once(&sOnce, ^{ sLog = [NSMutableString new]; });
+    if (sCount >= 800) return;
     sCount++;
-    static const char *paths[] = {
-        "/var/mobile/Library/Preferences/te_dbg.log",
-        "/var/mobile/Library/Caches/te_dbg.log",
-        "/var/tmp/te_dbg.log",
-        "/tmp/te_dbg.log",
-        "/var/mobile/te_dbg.log"
-    };
-    int fd = -1;
-    if (sPathIdx >= 0) {
-        fd = open(paths[sPathIdx], O_WRONLY | O_CREAT | O_APPEND, 0644);
-    } else {
-        for (int i = 0; i < 5; i++) {
-            fd = open(paths[i], O_WRONLY | O_CREAT | O_APPEND, 0644);
-            if (fd >= 0) { sPathIdx = i; break; }
-        }
-    }
-    if (fd < 0) return;
-    char b[640];
+    char b[512];
     int n = snprintf(b, sizeof(b), "[%d:%d] ", (int)getpid(), sCount);
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(b + n, sizeof(b) - (size_t)n, fmt, ap);
     va_end(ap);
-    size_t l = strlen(b);
-    if (l < sizeof(b) - 1) b[l++] = '\n';
-    (void)write(fd, b, l);
-    close(fd);
+    @synchronized(sLog) {
+        [sLog appendFormat:@"%s\n", b];
+        if (sLog.length > 12000) {
+            [sLog deleteCharactersInRange:NSMakeRange(0, sLog.length - 9000)];
+        }
+        CFPreferencesSetAppValue(CFSTR("log"), (CFStringRef)sLog, CFSTR("com.chinapost.toneenhance.dbglog"));
+        CFPreferencesAppSynchronize(CFSTR("com.chinapost.toneenhance.dbglog"));
+    }
 }
 
 static NSString * const kTEPrefsDomain = @"com.chinapost.toneenhance";
