@@ -5926,8 +5926,6 @@ static void TEDiagDumpStatusBarTree(NSString *tag) {
 
 static void TEDiagStateCheck(void) {
     static NSString *sLastKey = nil;
-    static CFAbsoluteTime sLastDump = 0.0;
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     BOOL mHidden = NO;
     for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
         if ([sc isKindOfClass:[UIWindowScene class]]) {
@@ -5949,16 +5947,52 @@ static void TEDiagStateCheck(void) {
         TEDiagLog(@"STATE %@", key);
         [sLastKey release];
         sLastKey = [key copy];
-        if (now - sLastDump > 0.4) {
-            sLastDump = now;
-            TEDiagDumpStatusBarTree(key);
-        } else {
-            TEDiagFlush();
-        }
-    } else if (now - sLastDump > 8.0) {
-        sLastDump = now;
-        TEDiagDumpStatusBarTree([key stringByAppendingString:@" periodic"]);
+        TEDiagFlush();
     }
+}
+
+static void TEDiagTraceModernTick(void) {
+    static CFAbsoluteTime sTraceUntil = 0.0;
+    static int sLastCc = -1;
+    static UIView *sLastHost = nil;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    int cc = TEControlCenterPresented() ? 1 : 0;
+    if (cc != sLastCc) { sLastCc = cc; sTraceUntil = now + 3.0; }
+    UIView *cv = gTEOverlayContentView;
+    UIView *sv = cv ? cv.superview : nil;
+    if (gTEOverlayHostView != sLastHost) { sLastHost = gTEOverlayHostView; sTraceUntil = now + 3.0; }
+    if (now > sTraceUntil || !cv) return;
+    UIWindow *sw = nil;
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        NSString *wc = NSStringFromClass([w class]) ?: @"";
+        if ([wc rangeOfString:@"SwitcherWindow"].location != NSNotFound) { sw = w; break; }
+    }
+    NSMutableString *info = [NSMutableString string];
+    NSInteger count = 0;
+    if (sw) {
+        NSMutableArray *q = [NSMutableArray arrayWithObject:sw];
+        NSUInteger head = 0;
+        while (head < q.count && head < 40000) {
+            UIView *v = (UIView *)[q objectAtIndex:head];
+            head++;
+            NSString *cls = NSStringFromClass([v class]) ?: @"";
+            if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) {
+                count++;
+                BOOL vis = TEStatusBarModernChainVisible(v, sw);
+                [info appendFormat:@" m%ld[%p h=%d a=%.2f lh=%d lo=%.2f vis=%d sv=%p]",
+                 (long)count, (__bridge void *)v, v.hidden ? 1 : 0, v.alpha,
+                 v.layer.hidden ? 1 : 0, v.layer.opacity, vis ? 1 : 0, (__bridge void *)v.superview];
+            }
+            for (UIView *sub in v.subviews) [q addObject:sub];
+        }
+    }
+    TEDiagLog(@"TRACE t=%.2f cc=%d cvh=%d cvwin=%d sv=%p host=%p same=%d svc=%lu last=%@ sw=%p cnt=%ld%@",
+              now, cc, cv.hidden ? 1 : 0, cv.window ? 1 : 0,
+              (__bridge void *)sv, (__bridge void *)gTEOverlayHostView,
+              (sv && sv == gTEOverlayHostView) ? 1 : 0,
+              (unsigned long)sv.subviews.count,
+              sv.subviews.lastObject ? (NSStringFromClass([sv.subviews.lastObject class]) ?: @"?") : @"nil",
+              (__bridge void *)sw, (long)count, info);
 }
 
 static void TECheckStatusBarChange(void) {
@@ -5974,6 +6008,7 @@ static void TECheckStatusBarChange(void) {
     }
     TEApplyNativeClockHiding(gTETimeFeatureEnabled);
     TERefreshOverlayVisibilityAndStyle();
+    TEDiagTraceModernTick();
 
     NSString *sig = TECurrentSBSignature();
     if (gTELastAppliedSBSig && [sig isEqualToString:gTELastAppliedSBSig]) return;
