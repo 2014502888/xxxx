@@ -6091,7 +6091,40 @@ static void TEDiagTraceModernTick(void) {
     if ((sTraceTick % 2) == 0) TEDiagFlush();
 }
 
+static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
+    if (!TEControlCenterPresented()) return;
+    static UIView *sForceModern = nil;
+    if (sForceModern && !sForceModern.window) sForceModern = nil;
+    if (!sForceModern) {
+        UIWindow *swWin = nil;
+        for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+            NSString *wc = NSStringFromClass([w class]) ?: @"";
+            if ([wc rangeOfString:@"SwitcherWindow"].location != NSNotFound) { swWin = w; break; }
+        }
+        if (!swWin) return;
+        NSMutableArray *q = [NSMutableArray arrayWithObject:swWin];
+        NSUInteger h = 0;
+        while (h < q.count && h < 40000) {
+            UIView *v = (UIView *)[q objectAtIndex:h];
+            h++;
+            if ([NSStringFromClass([v class]) rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) { sForceModern = v; break; }
+            for (UIView *sub in v.subviews) [q addObject:sub];
+        }
+    }
+    if (sForceModern && sForceModern.alpha < 0.999) {
+        static int sForceLog = 0;
+        if (sForceLog < 10) {
+            sForceLog++;
+            TEDiagLog(@"CCFORCE a=%.2f->1 win=%@", sForceModern.alpha, sForceModern.window ? (NSStringFromClass([sForceModern.window class]) ?: @"?") : @"nil");
+        }
+        [UIView performWithoutAnimation:^{
+            sForceModern.alpha = 1.0;
+        }];
+    }
+}
+
 static void TECheckStatusBarChange(void) {
+    TEForceSwitcherStatusBarVisibleDuringCC();
     TEDiagStateCheck();
     BOOL prevCover = gTECurrentCover;
     TEUpdateStatusBarTimeState();
