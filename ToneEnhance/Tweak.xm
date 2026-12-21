@@ -2410,7 +2410,8 @@ static NSString * const kOverlayMetricsVersionKey = @"overlayMetricsVersion";
 static const int kTEOverlayMetricsVersion = 2;
 
 static const double kTEFontSizeMin = 5.0;
-static const double kTEFontSizeMax = 48.0;
+static const double kTEFontSizeMaxDefault = 15.0;
+static const double kTEFontSizeMaxTime = 20.0;
 static const double kTEDefaultFontSize = 12.0;
 static const double kTEDefaultTimeFontSize = 20.0;
 static const int kTEWeightMin = 5;
@@ -2464,9 +2465,13 @@ static CFAbsoluteTime gTENetLastSampleTime = 0.0;
 static double gTENetUpBytesPerSec = 0.0;
 static double gTENetDownBytesPerSec = 0.0;
 
-static double TEClampedFontSize(double size, double defaultSize) {
+static double TEFontSizeMaxForKey(NSString *key) {
+    return [key isEqualToString:kTimeOverlayFontSizeKey] ? kTEFontSizeMaxTime : kTEFontSizeMaxDefault;
+}
+
+static double TEClampedFontSizeWithMax(double size, double defaultSize, double maxSize) {
     if (!isfinite(size) || size <= 0.0) return defaultSize;
-    return MIN(MAX(size, kTEFontSizeMin), kTEFontSizeMax);
+    return MIN(MAX(size, kTEFontSizeMin), maxSize);
 }
 
 static int TEClampedWeightLevel(int level) {
@@ -2610,7 +2615,7 @@ static int TEOverlayWeightPref(NSString *key, NSString *legacyBoldKey) {
 
 static double TEOverlayFontSizePref(NSString *key) {
     double def = [key isEqualToString:kTimeOverlayFontSizeKey] ? kTEDefaultTimeFontSize : kTEDefaultFontSize;
-    return round(TEClampedFontSize(TEPrefDouble(key, def), def));
+    return round(TEClampedFontSizeWithMax(TEPrefDouble(key, def), def, TEFontSizeMaxForKey(key)));
 }
 
 static NSString *TEOverlayMoveStepKey(TEStatusOverlayKind kind) {
@@ -2805,7 +2810,8 @@ static void TEPrefsPresentPrefixEditor(id controller, NSString *key, NSString *t
 
 static void TEPrefsChangeFontSize(NSString *key, double delta) {
     double current = TEOverlayFontSizePref(key);
-    double next = MIN(MAX(current + delta, kTEFontSizeMin), kTEFontSizeMax);
+    double maxSize = TEFontSizeMaxForKey(key);
+    double next = MIN(MAX(current + delta, kTEFontSizeMin), maxSize);
     TESetPrefDouble(key, next);
 }
 
@@ -3157,7 +3163,7 @@ static NSString *TEPrefsPositionTitleForKind(TEStatusOverlayKind kind) {
     [self te_setStepperButton:_stepMinusButton enabled:step > kTEPositionStepMin];
     [self te_setStepperButton:_stepPlusButton enabled:step < kTEPositionStepMax];
     [self te_setStepperButton:_fontMinusButton enabled:fontSize > kTEFontSizeMin];
-    [self te_setStepperButton:_fontPlusButton enabled:fontSize < kTEFontSizeMax];
+    [self te_setStepperButton:_fontPlusButton enabled:fontSize < TEFontSizeMaxForKey(fontKey)];
     [self te_setStepperButton:_weightMinusButton enabled:weight > kTEWeightMin];
     [self te_setStepperButton:_weightPlusButton enabled:weight < kTEWeightMax];
 }
@@ -3254,6 +3260,8 @@ static void TELayoutInlinePill(UIView *pill) {
     TEStatusOverlayKind _kind;
     UILabel *_posLabel;
     UILabel *_stepValueLabel;
+    UILabel *_fontTitleLabel;
+    UILabel *_weightTitleLabel;
     UILabel *_fontValueLabel;
     UILabel *_weightValueLabel;
     UIView *_stepPill;
@@ -3306,6 +3314,69 @@ static void TELayoutInlinePill(UIView *pill) {
     return pill;
 }
 
+// 三段式步进控件：−  N  +
+- (UIView *)te_makeValuePillMinusAction:(SEL)minusSel plusAction:(SEL)plusSel
+                            minusButton:(UIButton **)outMinus plusButton:(UIButton **)outPlus
+                             valueLabel:(UILabel **)outValue {
+    UIView *pill = [[[UIView alloc] initWithFrame:CGRectZero] autorelease];
+    pill.backgroundColor = [UIColor secondarySystemFillColor];
+    pill.layer.cornerRadius = 8.0;
+    pill.clipsToBounds = YES;
+
+    UIButton *minus = [UIButton buttonWithType:UIButtonTypeCustom];
+    minus.tag = 9101;
+    [minus setTitle:@"−" forState:UIControlStateNormal];
+    [minus setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
+    minus.titleLabel.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightRegular];
+    [minus addTarget:self action:minusSel forControlEvents:UIControlEventTouchUpInside];
+    [pill addSubview:minus];
+
+    UIView *divider = [[[UIView alloc] initWithFrame:CGRectZero] autorelease];
+    divider.backgroundColor = [UIColor separatorColor];
+    divider.tag = 9001;
+    [pill addSubview:divider];
+
+    UILabel *value = TECreateInlineLabel([UIFont monospacedDigitSystemFontOfSize:15.0 weight:UIFontWeightMedium], [UIColor labelColor], NSTextAlignmentCenter);
+    value.tag = 9103;
+    [pill addSubview:value];
+
+    UIView *divider2 = [[[UIView alloc] initWithFrame:CGRectZero] autorelease];
+    divider2.backgroundColor = [UIColor separatorColor];
+    divider2.tag = 9002;
+    [pill addSubview:divider2];
+
+    UIButton *plus = [UIButton buttonWithType:UIButtonTypeCustom];
+    plus.tag = 9102;
+    [plus setTitle:@"+" forState:UIControlStateNormal];
+    [plus setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
+    plus.titleLabel.font = [UIFont systemFontOfSize:21.0 weight:UIFontWeightRegular];
+    [plus addTarget:self action:plusSel forControlEvents:UIControlEventTouchUpInside];
+    [pill addSubview:plus];
+
+    if (outMinus) *outMinus = minus;
+    if (outPlus) *outPlus = plus;
+    if (outValue) *outValue = value;
+    return pill;
+}
+
+static void TELayoutValueInlinePill(UIView *pill) {
+    if (!pill) return;
+    CGFloat pw = pill.bounds.size.width;
+    CGFloat ph = pill.bounds.size.height;
+    CGFloat side = 34.0;
+    if (side * 2.0 > pw - 24.0) side = floor((pw - 24.0) * 0.5);
+    UIView *minus = [pill viewWithTag:9101];
+    UIView *plus = [pill viewWithTag:9102];
+    UIView *value = [pill viewWithTag:9103];
+    UIView *div1 = [pill viewWithTag:9001];
+    UIView *div2 = [pill viewWithTag:9002];
+    minus.frame = CGRectMake(0.0, 0.0, side, ph);
+    value.frame = CGRectMake(side, 0.0, MAX(1.0, pw - side * 2.0), ph);
+    plus.frame = CGRectMake(pw - side, 0.0, side, ph);
+    div1.frame = CGRectMake(side, 5.0, 0.5, MAX(1.0, ph - 10.0));
+    div2.frame = CGRectMake(pw - side, 5.0, 0.5, MAX(1.0, ph - 10.0));
+}
+
 - (UIButton *)te_makeArrowButton:(NSString *)title tag:(NSInteger)tag {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     b.tag = tag;
@@ -3329,19 +3400,25 @@ static void TELayoutInlinePill(UIView *pill) {
 
         _posLabel = [TECreateInlineLabel([UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold], primary, NSTextAlignmentLeft) retain];
         _stepValueLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular], primary, NSTextAlignmentRight) retain];
-        _fontValueLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular], primary, NSTextAlignmentRight) retain];
-        _weightValueLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular], primary, NSTextAlignmentRight) retain];
-        [self addSubview:_posLabel];
-        [self addSubview:_stepValueLabel];
-        [self addSubview:_fontValueLabel];
-        [self addSubview:_weightValueLabel];
+        _fontTitleLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium], primary, NSTextAlignmentLeft) retain];
+        _fontTitleLabel.text = @"字号";
+        _weightTitleLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium], primary, NSTextAlignmentRight) retain];
+        _weightTitleLabel.text = @"加粗";
+        [self addSubview:_fontTitleLabel];
+        [self addSubview:_weightTitleLabel];
 
         _stepPill = [[self te_makePillMinusAction:@selector(te_stepMinus:) plusAction:@selector(te_stepPlus:)
                                      minusButton:&_stepMinusButton plusButton:&_stepPlusButton] retain];
-        _fontPill = [[self te_makePillMinusAction:@selector(te_fontMinus:) plusAction:@selector(te_fontPlus:)
-                                     minusButton:&_fontMinusButton plusButton:&_fontPlusButton] retain];
-        _weightPill = [[self te_makePillMinusAction:@selector(te_weightMinus:) plusAction:@selector(te_weightPlus:)
-                                       minusButton:&_weightMinusButton plusButton:&_weightPlusButton] retain];
+        UILabel *fontValue = nil;
+        UILabel *weightValue = nil;
+        _fontPill = [[self te_makeValuePillMinusAction:@selector(te_fontMinus:) plusAction:@selector(te_fontPlus:)
+                                          minusButton:&_fontMinusButton plusButton:&_fontPlusButton
+                                           valueLabel:&fontValue] retain];
+        _fontValueLabel = [fontValue retain];
+        _weightPill = [[self te_makeValuePillMinusAction:@selector(te_weightMinus:) plusAction:@selector(te_weightPlus:)
+                                            minusButton:&_weightMinusButton plusButton:&_weightPlusButton
+                                             valueLabel:&weightValue] retain];
+        _weightValueLabel = [weightValue retain];
         [self addSubview:_stepPill];
         [self addSubview:_fontPill];
         [self addSubview:_weightPill];
@@ -3359,6 +3436,8 @@ static void TELayoutInlinePill(UIView *pill) {
 - (void)dealloc {
     [_posLabel release];
     [_stepValueLabel release];
+    [_fontTitleLabel release];
+    [_weightTitleLabel release];
     [_fontValueLabel release];
     [_weightValueLabel release];
     [_stepPill release];
@@ -3381,13 +3460,13 @@ static void TELayoutInlinePill(UIView *pill) {
 
     _posLabel.text = TEPrefsPositionTitleForKind(_kind);
     _stepValueLabel.text = [NSString stringWithFormat:@"%.0fpt位移", step];
-    _fontValueLabel.text = [NSString stringWithFormat:@"%.0fpt字号", fontSize];
-    _weightValueLabel.text = [NSString stringWithFormat:@"%d加粗", weight];
+    _fontValueLabel.text = [NSString stringWithFormat:@"%.0f", fontSize];
+    _weightValueLabel.text = [NSString stringWithFormat:@"%d", weight];
 
     _stepMinusButton.enabled = step > kTEPositionStepMin;
     _stepPlusButton.enabled = step < kTEPositionStepMax;
     _fontMinusButton.enabled = fontSize > kTEFontSizeMin;
-    _fontPlusButton.enabled = fontSize < kTEFontSizeMax;
+    _fontPlusButton.enabled = fontSize < TEFontSizeMaxForKey(fontKey);
     _weightMinusButton.enabled = weight > kTEWeightMin;
     _weightPlusButton.enabled = weight < kTEWeightMax;
     _stepMinusButton.alpha = _stepMinusButton.enabled ? 1.0 : 0.28;
@@ -3420,17 +3499,16 @@ static void TELayoutInlinePill(UIView *pill) {
         b.frame = CGRectMake(left + i * (bw + gap), 45.0, bw, 32.0);
     }
 
-    // 第 3 行：−+ Npt字号（紧凑靠左）   N加粗 −+（靠右）
-    CGFloat labelW = 74.0, smallPillW = 64.0, pairGap = 4.0;
-    _fontPill.frame = CGRectMake(left, 86.0, smallPillW, 28.0);
-    _fontValueLabel.frame = CGRectMake(left + smallPillW + pairGap, 86.0, labelW, 28.0);
-    CGFloat weightPillX = right - smallPillW;
-    _weightPill.frame = CGRectMake(weightPillX, 86.0, smallPillW, 28.0);
-    _weightValueLabel.frame = CGRectMake(weightPillX - pairGap - labelW, 86.0, labelW, 28.0);
+    // 第 3 行：字号 − N +（“字”贴最左）   加粗 − N +（右侧 + 贴最右）
+    CGFloat titleW = 38.0, valPillW = 108.0, pairGap = 6.0;
+    _fontTitleLabel.frame = CGRectMake(left, 86.0, titleW, 28.0);
+    _fontPill.frame = CGRectMake(left + titleW + pairGap, 86.0, valPillW, 28.0);
+    _weightPill.frame = CGRectMake(right - valPillW, 86.0, valPillW, 28.0);
+    _weightTitleLabel.frame = CGRectMake(right - valPillW - pairGap - titleW, 86.0, titleW, 28.0);
 
     TELayoutInlinePill(_stepPill);
-    TELayoutInlinePill(_fontPill);
-    TELayoutInlinePill(_weightPill);
+    TELayoutValueInlinePill(_fontPill);
+    TELayoutValueInlinePill(_weightPill);
 }
 
 - (void)te_stepMinus:(UIButton *)sender { (void)sender; TEPrefsChangeMoveStep(_kind, -1.0); TEPostOverlayPrefsChanged(); TERefreshInlineViewsFromView(self); }
@@ -3727,6 +3805,15 @@ static void TERefreshInlineViewsFromView(UIView *view) {
 static BOOL gTEPrefsScanningInline = NO;
 static char kTEPickCellStyleAssocKey;
 
+static BOOL TEPrefsColorMatches(UIColor *color, UIColor *target, UITraitCollection *traits) {
+    if (!color || !target) return NO;
+    if ([color isEqual:target]) return YES;
+    if (@available(iOS 13.0, *)) {
+        return [[color resolvedColorWithTraitCollection:traits] isEqual:[target resolvedColorWithTraitCollection:traits]];
+    }
+    return NO;
+}
+
 static void TEPrefsApplyPickCellAttributedStyle(UITableViewCell *cell) {
     if (![cell respondsToSelector:@selector(textLabel)]) return;
     UILabel *label = cell.textLabel;
@@ -3734,8 +3821,12 @@ static void TEPrefsApplyPickCellAttributedStyle(UITableViewCell *cell) {
     if (![full isKindOfClass:[NSString class]] || full.length == 0) return;
     NSRange colon = [full rangeOfString:@"："];
     if (colon.location == NSNotFound || NSMaxRange(colon) >= full.length) return;
-    NSString *marker = [NSString stringWithFormat:@"%ld|%@", (long)cell.traitCollection.userInterfaceStyle, full];
-    if ([[objc_getAssociatedObject(cell, &kTEPickCellStyleAssocKey) description] isEqualToString:marker]) return;
+    UIColor *prefixColor = [label.attributedText attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
+    UIColor *optionColor = [label.attributedText attribute:NSForegroundColorAttributeName atIndex:NSMaxRange(colon) effectiveRange:NULL];
+    if (TEPrefsColorMatches(prefixColor, [UIColor labelColor], cell.traitCollection) &&
+        TEPrefsColorMatches(optionColor, [UIColor systemBlueColor], cell.traitCollection)) {
+        return;
+    }
     NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:full];
     UIFont *font = label.font ?: [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     [attr addAttributes:@{NSForegroundColorAttributeName: [UIColor labelColor], NSFontAttributeName: font}
@@ -3745,7 +3836,46 @@ static void TEPrefsApplyPickCellAttributedStyle(UITableViewCell *cell) {
                  range:NSMakeRange(NSMaxRange(colon), full.length - NSMaxRange(colon))];
     label.attributedText = attr;
     [attr release];
-    objc_setAssociatedObject(cell, &kTEPickCellStyleAssocKey, marker, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(cell, &kTEPickCellStyleAssocKey, full, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static UITableView *TEPrefsFindTableViewInView(UIView *view) {
+    if (!view) return nil;
+    if ([view isKindOfClass:[UITableView class]]) return (UITableView *)view;
+    for (UIView *sub in view.subviews) {
+        UITableView *found = TEPrefsFindTableViewInView(sub);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static UITableView *TEPrefsTableViewForController(id controller) {
+    if (!controller) return nil;
+    SEL tableSel = NSSelectorFromString(@"table");
+    if ([controller respondsToSelector:tableSel]) {
+        id table = ((id (*)(id, SEL))objc_msgSend)(controller, tableSel);
+        if ([table isKindOfClass:[UITableView class]]) return (UITableView *)table;
+    }
+    if ([controller isKindOfClass:[UIViewController class]] && [(UIViewController *)controller isViewLoaded]) {
+        return TEPrefsFindTableViewInView(((UIViewController *)controller).view);
+    }
+    return nil;
+}
+
+static void TEPrefsScanVisibleInlineCells(id controller, UITableView *tableView);
+
+static void TEPrefsRescanPickCellsNow(id controller) {
+    UITableView *tv = TEPrefsTableViewForController(controller);
+    if (tv) TEPrefsScanVisibleInlineCells(controller, tv);
+}
+
+static void TEPrefsRescanPickCellsDelayed(id controller) {
+    if (!controller) return;
+    id ctrl = [controller retain];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        TEPrefsRescanPickCellsNow(ctrl);
+        [ctrl release];
+    });
 }
 
 static void TEPrefsScanVisibleInlineCells(id controller, UITableView *tableView) {
@@ -3812,14 +3942,14 @@ static void TEStyleAlertActionTitleColor(UIAlertAction *action, UIColor *color) 
 
 static NSString *TEShotVibrationTitleForLevel(int level) {
     switch (level) {
-        case 5: return @"5 档 · 单次强震（最轻）";
-        case 6: return @"6 档 · 2 次叠加";
-        case 7: return @"7 档 · 3 次叠加（默认）";
-        case 8: return @"8 档 · 4 次叠加";
-        case 9: return @"9 档 · 5 次叠加";
-        case 10: return @"10 档 · 6 次叠加（最强）";
+        case 5: return @"单次强震";
+        case 6: return @"2 次叠加";
+        case 7: return @"3 次叠加";
+        case 8: return @"4 次叠加";
+        case 9: return @"5 次叠加";
+        case 10: return @"6 次叠加";
     }
-    return @"7 档 · 3 次叠加（默认）";
+    return @"3 次叠加";
 }
 
 static void TEPrefsPickShotVibration(id controller) {
@@ -3994,7 +4124,9 @@ static void TEPrefsReloadSpecifier(id controller, id spec) {
         if ([controller respondsToSelector:reloadSel]) {
             ((void (*)(id, SEL, id))objc_msgSend)(controller, reloadSel, spec);
         }
+        TEPrefsRescanPickCellsDelayed(controller);
     });
+    TEPrefsRescanPickCellsDelayed(controller);
 }
 
 static NSString *TEPrefsSpecifierActionName(id spec) {
@@ -4094,6 +4226,7 @@ static void TEPrefsRefreshOverlaySettingsUI(id controller) {
             }
         }
     }
+    if (viewLoaded) TEPrefsRescanPickCellsDelayed(controller);
 }
 
 #pragma mark - 跟随状态栏时间（可见性 / 文字颜色 / 阴影）

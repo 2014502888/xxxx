@@ -39,7 +39,7 @@
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>震动强度：7 档 · 3 次叠加（默认）</string>
+			<string>震动强度：3 次叠加</string>
 			<key>action</key>
 			<string>te_shotVibPick</string>
 		</dict>
