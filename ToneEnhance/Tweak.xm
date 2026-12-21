@@ -5375,15 +5375,28 @@ static UIView *TEOverlayHostFromStatusBarModern(UIView *modern) {
     return modern;
 }
 
+static UIView *TEFindStatusBarModernDeep(UIView *root) {
+    if (!root) return nil;
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:root];
+    NSUInteger head = 0;
+    while (head < queue.count && head < 40000) {
+        UIView *v = (UIView *)[queue objectAtIndex:head];
+        head++;
+        NSString *cls = NSStringFromClass([v class]) ?: @"";
+        if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) return v;
+        for (UIView *sub in v.subviews) [queue addObject:sub];
+    }
+    return nil;
+}
+
 static UIView *TEFindStatusBarHostView(void) {
     // iOS 15 实测有三套状态栏实例（TOPSCAN v2.7.18 定位）：
     // 1) 主屏/锁屏：UIStatusBarWindow 里的 UIStatusBar_Modern（alpha=1）；
-    // 2) App 内真正渲染的：SBMainSwitcherWindow -> SBOrientationTransformWrapperView
-    //    -> ... -> SBDeviceApplicationSceneView -> ... -> UIStatusBar_Modern（alpha=1）；
+    // 2) App 内真正渲染的：SBMainSwitcherWindow -> ... -> SBDeviceApplicationSceneView
+    //    -> ... -> UIStatusBar_Modern（alpha=1），嵌套极深（>20 层）；
     // 3) SBMainDisplaySceneLayoutWindow 里的 UIStatusBar_Modern：系统常驻 hidden，不渲染。
     // 只挑当前真正可见的那一套；App 滚动隐藏状态栏时宿主淡出，我们随宿主一起隐藏。
     UIWindow *statusWin = nil;
-    UIWindow *sceneWin = nil;
     UIWindow *switcherWin = nil;
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (!w) continue;
@@ -5392,8 +5405,6 @@ static UIView *TEFindStatusBarHostView(void) {
             [wc rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
         if ([wc rangeOfString:@"StatusBarWindow"].location != NSNotFound) {
             if (!statusWin) statusWin = w;
-        } else if ([wc rangeOfString:@"SceneLayout"].location != NSNotFound) {
-            if (!sceneWin) sceneWin = w;
         } else if ([wc rangeOfString:@"SwitcherWindow"].location != NSNotFound) {
             if (!switcherWin) switcherWin = w;
         }
@@ -5403,12 +5414,22 @@ static UIView *TEFindStatusBarHostView(void) {
         if (modern) return TEOverlayHostFromStatusBarModern(modern);
     }
     if (switcherWin) {
-        UIView *modern = TEFindVisibleStatusBarModernInView(switcherWin, 0);
-        if (modern) return TEOverlayHostFromStatusBarModern(modern);
-    }
-    if (sceneWin) {
-        UIView *modern = TEFindVisibleStatusBarModernInView(sceneWin, 0);
-        if (modern) return TEOverlayHostFromStatusBarModern(modern);
+        UIView *modern = TEFindStatusBarModernDeep(switcherWin);
+        if (modern) {
+            static UIView *sLastSwModern = nil;
+            if (modern != sLastSwModern) {
+                sLastSwModern = modern;
+                NSMutableString *chain = [NSMutableString string];
+                for (UIView *a = modern; a; a = a.superview) {
+                    [chain appendFormat:@"%@[h=%d a=%.2f lh=%d lo=%.2f]<- ",
+                     NSStringFromClass([a class]) ?: @"?",
+                     a.hidden ? 1 : 0, a.alpha, a.layer.hidden ? 1 : 0, a.layer.opacity];
+                    if (a == switcherWin) break;
+                }
+                TEDiagLog(@"SWMODERN winH=%d winLH=%d chain=%@", switcherWin.hidden ? 1 : 0, switcherWin.layer.hidden ? 1 : 0, chain);
+            }
+            return TEOverlayHostFromStatusBarModern(modern);
+        }
     }
     return nil;
 }
