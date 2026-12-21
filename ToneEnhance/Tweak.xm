@@ -36,28 +36,33 @@
 
 extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
 
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 static void TEDbgLog(const char *fmt, ...) {
     static int sCount = 0;
-    static NSMutableString *sLog = nil;
-    static dispatch_once_t sOnce;
-    dispatch_once(&sOnce, ^{ sLog = [NSMutableString new]; });
+    static int sSock = -1;
+    static struct sockaddr_in sAddr;
     if (sCount >= 800) return;
     sCount++;
-    char b[512];
+    if (sSock < 0) {
+        sSock = socket(AF_INET, SOCK_DGRAM, 0);
+        memset(&sAddr, 0, sizeof(sAddr));
+        sAddr.sin_family = AF_INET;
+        sAddr.sin_port = htons(9999);
+        inet_pton(AF_INET, "192.168.4.100", &sAddr.sin_addr);
+    }
+    if (sSock < 0) return;
+    char b[640];
     int n = snprintf(b, sizeof(b), "[%d:%d] ", (int)getpid(), sCount);
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(b + n, sizeof(b) - (size_t)n, fmt, ap);
     va_end(ap);
-    @synchronized(sLog) {
-        [sLog appendFormat:@"%s\n", b];
-        if (sLog.length > 12000) {
-            [sLog deleteCharactersInRange:NSMakeRange(0, sLog.length - 9000)];
-        }
-        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-        [ud setObject:[NSString stringWithString:sLog] forKey:@"te_dbg_log"];
-        [ud synchronize];
-    }
+    size_t l = strlen(b);
+    if (l > sizeof(b) - 2) l = sizeof(b) - 2;
+    b[l++] = '\n';
+    (void)sendto(sSock, b, l, 0, (struct sockaddr *)&sAddr, sizeof(sAddr));
 }
 
 static NSString * const kTEPrefsDomain = @"com.chinapost.toneenhance";
