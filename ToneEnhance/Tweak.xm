@@ -5345,23 +5345,6 @@ static UIView *TEFindVisibleStatusBarModernInView(UIView *v, NSInteger depth) {
     return nil;
 }
 
-// v2.7.15 TEST: 不做 alpha/layer 过滤，强制使用 UIStatusBarWindow 里的实例做探针实验
-static UIView *TEFindStatusBarModernLoose(UIView *v, NSInteger depth) {
-    if (!v || depth > 8) return nil;
-    NSString *cls = NSStringFromClass([v class]) ?: @"";
-    if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) {
-        if (!v.window) return nil;
-        CGRect r = [v convertRect:v.bounds toView:nil];
-        if (r.size.width < 20.0 || r.size.height < 8.0) return nil;
-        if (!CGRectIntersectsRect(r, CGRectMake(0.0, 0.0, TEOverlayScreenSize().width, TEOverlayScreenSize().height))) return nil;
-        return v;
-    }
-    for (UIView *sub in v.subviews) {
-        UIView *found = TEFindStatusBarModernLoose(sub, depth + 1);
-        if (found) return found;
-    }
-    return nil;
-}
 
 static UIView *TEOverlayHostFromStatusBarModern(UIView *modern) {
     if (!modern) return nil;
