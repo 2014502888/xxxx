@@ -5441,6 +5441,35 @@ static UIView *TEFindVisibleStatusBarModernDeep(UIView *root, UIWindow *win, NSI
     return nil;
 }
 
+static UIView *TEFindStatusBarModernLooseInWindow(UIWindow *win, NSInteger *outCount) {
+    if (outCount) *outCount = 0;
+    if (!win) return nil;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:win];
+    NSUInteger head = 0;
+    NSInteger count = 0;
+    CGSize screen = TEOverlayScreenSize();
+    while (head < q.count && head < 40000) {
+        UIView *v = (UIView *)[q objectAtIndex:head];
+        head++;
+        NSString *cls = NSStringFromClass([v class]) ?: @"";
+        if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) {
+            count++;
+            CALayer *ly = v.layer;
+            if (!v.hidden && v.alpha > 0.01 && !ly.hidden && ly.opacity > 0.01) {
+                CGRect r = [v convertRect:v.bounds toView:nil];
+                if (r.size.width >= 20.0 && r.size.height >= 8.0 &&
+                    CGRectIntersectsRect(r, CGRectMake(0.0, 0.0, screen.width, screen.height))) {
+                    if (outCount) *outCount = count;
+                    return v;
+                }
+            }
+        }
+        for (UIView *sub in v.subviews) [q addObject:sub];
+    }
+    if (outCount) *outCount = count;
+    return nil;
+}
+
 static UIView *TEFindStatusBarHostView(void) {
     // iOS 15 实测有四套状态栏实例：
     // 1) 主屏/锁屏：UIStatusBarWindow 里的 UIStatusBar_Modern（alpha=1）；
@@ -5483,7 +5512,7 @@ static UIView *TEFindStatusBarHostView(void) {
     }
     if (sceneWin) {
         NSInteger scCount = 0;
-        UIView *modern = TEFindVisibleStatusBarModernDeep(sceneWin, sceneWin, &scCount);
+        UIView *modern = TEFindStatusBarModernLooseInWindow(sceneWin, &scCount);
         static int sLastSceneHost = -1;
         int scNow = modern ? 1 : 0;
         if (scNow != sLastSceneHost) {
