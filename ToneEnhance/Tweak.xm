@@ -32,6 +32,24 @@
 extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
 
 static NSString * const kTEPrefsDomain = @"com.chinapost.toneenhance";
+
+static int gTELogCount = 0;
+static void TELog(NSString *s) {
+    if (gTELogCount > 260) return;
+    gTELogCount++;
+    NSLog(@"[TEPROBE] %@", s ?: @"");
+}
+static NSString *TEParentChain(UIView *v) {
+    NSMutableString *m = [NSMutableString string];
+    UIView *p = v;
+    int n = 0;
+    while (p && n < 7) {
+        [m appendFormat:@"%@[f=%@ a=%.2f h=%d]%@", NSStringFromClass([p class]),
+         NSStringFromCGRect(p.frame), p.alpha, p.hidden ? 1 : 0, n ? @" <- " : @""];
+        p = p.superview; n++;
+    }
+    return m;
+}
 static NSString * const kShotKey         = @"shotEnhance";
 static NSString * const kDoubleHomeKey   = @"doubleTapLockHome";
 static NSString * const kDoubleLockKey   = @"doubleTapLockScreen";
@@ -3435,6 +3453,7 @@ static TEStatusBarOverlayHost *TEOverlayHostForForegroundView(UIView *fg) {
     TEStatusBarOverlayHost *host = &gTEOverlayHosts[slot];
     memset(host, 0, sizeof(*host));
     host->fg = [fg retain];
+    TELog([NSString stringWithFormat:@"host create fg=%@ win=%@", NSStringFromClass([fg class]), fg.window ? NSStringFromClass([fg.window class]) : @"nil"]);
     host->netLabel = TENewStatusBarOverlayLabel();
     host->batteryLabel = TENewStatusBarOverlayLabel();
     host->chargeLabel = TENewStatusBarOverlayLabel();
@@ -3932,9 +3951,48 @@ static void TECommitStatusBarSignature(void) {
 
 static void TEOverlayTick(void);
 
+static void TELogHostMotion(void) {
+    static CGPoint sLastLab[8];
+    static CGRect sLastFG[8];
+    static int sInit = 0;
+    static CGPoint sLastWinOrigin;
+    static int sLastWinCount = -1;
+    NSArray *wins = TEAllWindowsIncludingScenes();
+    if ((int)wins.count != sLastWinCount) {
+        sLastWinCount = (int)wins.count;
+        NSMutableString *ws = [NSMutableString string];
+        for (UIWindow *w in wins) {
+            [ws appendFormat:@"%@(h%d,a%.2f,l%.0f,o=%@) ", NSStringFromClass([w class]), w.hidden ? 1 : 0, w.alpha, w.windowLevel, NSStringFromCGPoint(w.frame.origin)];
+        }
+        TELog([@"windows: " stringByAppendingString:ws]);
+    }
+    for (int i = 0; i < kTEOverlayHostMax; i++) {
+        TEStatusBarOverlayHost *h = &gTEOverlayHosts[i];
+        if (!h->fg || !h->netLabel) continue;
+        CGRect lab = [h->netLabel convertRect:h->netLabel.bounds toView:nil];
+        CGRect fgr = [h->fg convertRect:h->fg.bounds toView:nil];
+        UILabel *l = h->netLabel;
+        if (!sInit || fabs(lab.origin.x - sLastLab[i].x) > 0.4 || fabs(lab.origin.y - sLastLab[i].y) > 0.4 ||
+            fabs(fgr.origin.y - sLastFG[i].origin.y) > 0.4 || fabs(fgr.size.height - sLastFG[i].size.height) > 0.4 ||
+            fabs(l.frame.origin.y - sLastFG[i].origin.x) > 0.4) {
+            TELog([NSString stringWithFormat:@"motion h%d win=%@ lab=%@ fgr=%@ lf=%@ hidden=%d cover=%d %@",
+                   i, h->fg.window ? NSStringFromClass([h->fg.window class]) : @"nil",
+                   NSStringFromCGRect(lab), NSStringFromCGRect(fgr), NSStringFromCGRect(l.frame),
+                   l.hidden ? 1 : 0, gTECurrentCover ? 1 : 0, TEParentChain(h->fg)]);
+            sLastLab[i] = lab.origin;
+            sLastFG[i].origin.y = fgr.origin.y;
+            sLastFG[i].size.height = fgr.size.height;
+            sLastFG[i].origin.x = l.frame.origin.y;
+        }
+    }
+    sInit = 1;
+    (void)sLastWinOrigin;
+}
+
 static void TECheckStatusBarChange(void) {
     TEUpdateStatusBarTimeState();
     TERefreshOverlayHostAppearance();
+    TELogHostMotion();
     NSString *sig = TECurrentSBSignature();
     if (gTELastAppliedSBSig && [sig isEqualToString:gTELastAppliedSBSig]) return;
     TEOverlayTick();
