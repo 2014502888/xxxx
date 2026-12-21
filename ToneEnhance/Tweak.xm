@@ -5376,13 +5376,15 @@ static UIView *TEOverlayHostFromStatusBarModern(UIView *modern) {
 }
 
 static UIView *TEFindStatusBarHostView(void) {
-    // iOS 15 实测有两套可见状态栏：
+    // iOS 15 实测有三套状态栏实例（TOPSCAN v2.7.18 定位）：
     // 1) 主屏/锁屏：UIStatusBarWindow 里的 UIStatusBar_Modern（alpha=1）；
-    // 2) App 内：SBMainDisplaySceneLayoutWindow -> SBMainDisplaySceneLayoutStatusBarView
-    //    -> UIStatusBar_Modern（alpha=1），此时 UIStatusBarWindow 的根视图 alpha=0。
-    // 只在这两套里挑当前 alpha/显隐可见的那一个，App 滚动隐藏状态栏时两者都淡出，我们随宿主一起隐藏。
+    // 2) App 内真正渲染的：SBMainSwitcherWindow -> SBOrientationTransformWrapperView
+    //    -> ... -> SBDeviceApplicationSceneView -> ... -> UIStatusBar_Modern（alpha=1）；
+    // 3) SBMainDisplaySceneLayoutWindow 里的 UIStatusBar_Modern：系统常驻 hidden，不渲染。
+    // 只挑当前真正可见的那一套；App 滚动隐藏状态栏时宿主淡出，我们随宿主一起隐藏。
     UIWindow *statusWin = nil;
     UIWindow *sceneWin = nil;
+    UIWindow *switcherWin = nil;
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (!w) continue;
         NSString *wc = NSStringFromClass([w class]) ?: @"";
@@ -5392,10 +5394,16 @@ static UIView *TEFindStatusBarHostView(void) {
             if (!statusWin) statusWin = w;
         } else if ([wc rangeOfString:@"SceneLayout"].location != NSNotFound) {
             if (!sceneWin) sceneWin = w;
+        } else if ([wc rangeOfString:@"SwitcherWindow"].location != NSNotFound) {
+            if (!switcherWin) switcherWin = w;
         }
     }
     if (statusWin) {
         UIView *modern = TEFindVisibleStatusBarModernInView(statusWin, 0);
+        if (modern) return TEOverlayHostFromStatusBarModern(modern);
+    }
+    if (switcherWin) {
+        UIView *modern = TEFindVisibleStatusBarModernInView(switcherWin, 0);
         if (modern) return TEOverlayHostFromStatusBarModern(modern);
     }
     if (sceneWin) {
@@ -5407,22 +5415,7 @@ static UIView *TEFindStatusBarHostView(void) {
 
 static void TEAttachOverlayContentToStatusBarHost(void) {
     if (!gTEOverlayContentView) return;
-    // v2.7.17 TEST: 强制把 SceneLayout 窗口取消 hidden，验证它是否本应渲染
-    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
-        NSString *wc = NSStringFromClass([w class]) ?: @"";
-        if ([wc rangeOfString:@"SceneLayout"].location == NSNotFound) continue;
-        if (w.hidden || w.layer.hidden) {
-            w.hidden = NO;
-            w.layer.hidden = NO;
-            static CFAbsoluteTime sLastUnhideLog = 0.0;
-            CFAbsoluteTime un = CFAbsoluteTimeGetCurrent();
-            if (un - sLastUnhideLog > 2.0) {
-                sLastUnhideLog = un;
-                TEDiagLog(@"UNHIDE %@ -> h=%d lh=%d a=%.2f frame=%@",
-                          wc, w.hidden ? 1 : 0, w.layer.hidden ? 1 : 0, w.alpha, NSStringFromCGRect(w.frame));
-            }
-        }
-    }
+    ;
     UIView *host = TEFindStatusBarHostView();
     static UIView *sLastLoggedHost = nil;
     if (host != sLastLoggedHost) {
@@ -5452,54 +5445,7 @@ static void TEAttachOverlayContentToStatusBarHost(void) {
         if (!CGRectEqualToRect(gTEOverlayContentView.frame, want)) gTEOverlayContentView.frame = want;
     }
     if (host.subviews.lastObject != gTEOverlayContentView) [host bringSubviewToFront:gTEOverlayContentView];
-    // v2.7.12 TEMP DIAG: 红色探针块 + layer 状态诊断（定位 App 内已挂载但不可见）
-    static UIView *sTEProbeView = nil;
-    if (sTEProbeView.superview != host) {
-        [sTEProbeView removeFromSuperview];
-        [sTEProbeView release];
-        sTEProbeView = [[UIView alloc] initWithFrame:CGRectMake(4.0, 4.0, 40.0, 24.0)];
-        sTEProbeView.backgroundColor = [UIColor colorWithRed:1.0 green:0.0 blue:0.0 alpha:1.0];
-        sTEProbeView.userInteractionEnabled = NO;
-        [host addSubview:sTEProbeView];
-        [host bringSubviewToFront:gTEOverlayContentView];
-        CALayer *hl = host.layer;
-        CALayer *wl = host.window.layer;
-        TEDiagLog(@"PROBE attach host=%@ hl.hidden=%d hl.op=%.2f hl.mask=%@ hl.z=%.1f clip=%d win=%@ winHidden=%d winKey=%d winLayerHidden=%d",
-                  NSStringFromClass([host class]) ?: @"?",
-                  hl.hidden ? 1 : 0, hl.opacity,
-                  hl.mask ? (NSStringFromClass([hl.mask class]) ?: @"?") : @"nil",
-                  hl.zPosition, host.clipsToBounds ? 1 : 0,
-                  NSStringFromClass([host.window class]) ?: @"?",
-                  host.window.hidden ? 1 : 0, host.window.isKeyWindow ? 1 : 0, wl.hidden ? 1 : 0);
-        NSMutableString *chain = [NSMutableString string];
-        for (UIView *a = host; a; a = a.superview) {
-            [chain appendFormat:@"%@[h=%d a=%.2f lh=%d lo=%.2f]<- ",
-             NSStringFromClass([a class]) ?: @"?",
-             a.hidden ? 1 : 0, a.alpha, a.layer.hidden ? 1 : 0, a.layer.opacity];
-        }
-        TEDiagLog(@"PROBE chain %@", chain);
-    }
     gTEOverlayHostView = host;
-    // v2.7.16 TEST: 给宿主所在的 UIStatusBar_Modern 涂半透明红，验证哪个实例真正在屏幕上渲染
-    {
-        UIView *m = host;
-        while (m && [NSStringFromClass([m class]) rangeOfString:@"UIStatusBar_Modern"].location == NSNotFound) {
-            m = m.superview;
-        }
-        if (m) {
-            UIColor *red = [UIColor colorWithRed:1.0 green:0.0 blue:0.0 alpha:0.6];
-            if (![m.backgroundColor isEqual:red]) m.backgroundColor = red;
-            static CFAbsoluteTime sLastRedLog = 0.0;
-            CFAbsoluteTime nowRed = CFAbsoluteTimeGetCurrent();
-            if (nowRed - sLastRedLog > 3.0) {
-                sLastRedLog = nowRed;
-                CALayer *pl = (CALayer *)[m.layer presentationLayer];
-                TEDiagLog(@"REDMODERN win=%@ alpha=%.2f lo=%.2f plo=%.2f plh=%d h=%d",
-                          NSStringFromClass([m.window class]) ?: @"?", m.alpha, m.layer.opacity,
-                          pl ? pl.opacity : -1.0, pl ? (pl.hidden ? 1 : 0) : -1, m.hidden ? 1 : 0);
-            }
-        }
-    }
 }
 
 static void TEEnsureOverlayContentAndHost(void) {
