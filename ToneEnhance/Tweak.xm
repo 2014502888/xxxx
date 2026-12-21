@@ -5992,13 +5992,34 @@ static void TEDiagTraceModernTick(void) {
         [info appendFormat:@" w%d[%p h=%d a=%.2f lo=%.2f plo=%.2f wh=%d]", k, (__bridge void *)found,
          found.hidden ? 1 : 0, found.alpha, found.layer.opacity, pl.opacity, w.hidden ? 1 : 0];
     }
-    CALayer *cpl = cv.layer.presentationLayer ?: cv.layer;
-    CALayer *spl = sv ? (sv.layer.presentationLayer ?: sv.layer) : nil;
-    TEDiagLog(@"TRACE t=%.2f cc=%d cvh=%d cvwin=%d same=%d cvplo=%.2f svplo=%.2f%@",
-              now, cc, cv.hidden ? 1 : 0, cv.window ? 1 : 0,
-              (sv && sv == gTEOverlayHostView) ? 1 : 0,
-              cpl.opacity, spl ? spl.opacity : -1.0, info);
-    if ((sTraceTick % 4) == 0) TEDiagFlush();
+    NSMutableString *chain = [NSMutableString string];
+    UIView *a = cv;
+    for (int d = 0; a && d < 14; d++) {
+        CALayer *l = a.layer;
+        CALayer *pl = l.presentationLayer ?: l;
+        [chain appendFormat:@" %@:a=%.2f,pl=%.2f,h=%d,lo=%.2f", NSStringFromClass([a class]) ?: @"?", a.alpha, pl.opacity, a.hidden ? 1 : 0, l.opacity];
+        if ([a isKindOfClass:[UIWindow class]]) break;
+        a = a.superview;
+    }
+    NSString *batInfo = @"bat=nil";
+    if (sv) {
+        NSMutableArray *bq = [NSMutableArray arrayWithObject:sv];
+        NSUInteger bh = 0;
+        while (bh < bq.count && bh < 5000) {
+            UIView *v = (UIView *)[bq objectAtIndex:bh];
+            bh++;
+            NSString *cls = NSStringFromClass([v class]) ?: @"";
+            if ([cls rangeOfString:@"BatteryView"].location != NSNotFound) {
+                CALayer *bl = v.layer;
+                CALayer *bpl = bl.presentationLayer ?: bl;
+                batInfo = [NSString stringWithFormat:@"bat=%@:a=%.2f,pl=%.2f,bh=%d,blo=%.2f", cls, v.alpha, bpl.opacity, v.hidden ? 1 : 0, bl.opacity];
+                break;
+            }
+            for (UIView *s in v.subviews) [bq addObject:s];
+        }
+    }
+    TEDiagLog(@"TRACE t=%.2f cc=%d cvh=%d cvwin=%d same=%d %@ %@%@", now, cc, cv.hidden ? 1 : 0, cv.window ? 1 : 0, (sv && sv == gTEOverlayHostView) ? 1 : 0, batInfo, info, chain);
+    if ((sTraceTick % 2) == 0) TEDiagFlush();
 }
 
 static void TECheckStatusBarChange(void) {
