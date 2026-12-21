@@ -5459,6 +5459,29 @@ static UIView *TEFindStatusBarModernLooseInWindow(UIWindow *win, NSInteger *outC
                 CGRect r = [v convertRect:v.bounds toView:nil];
                 if (r.size.width >= 20.0 && r.size.height >= 8.0 &&
                     CGRectIntersectsRect(r, CGRectMake(0.0, 0.0, screen.width, screen.height))) {
+                    static int sLooseLogged = 0;
+                    if (sLooseLogged < 3) {
+                        sLooseLogged++;
+                        NSMutableString *ch = [NSMutableString string];
+                        for (UIView *cur = v; cur; cur = cur.superview) {
+                            CALayer *cl = cur.layer;
+                            [ch appendFormat:@" %@[h=%d a=%.2f lo=%.2f f=%@]", NSStringFromClass([cur class]) ?: @"?",
+                             cur.hidden ? 1 : 0, cur.alpha, cl.opacity, NSStringFromCGRect([cur convertRect:cur.bounds toView:nil])];
+                            if (cur == win) break;
+                        }
+                        UIView *fg = TEFindForegroundViewInStatusBar(v, 0);
+                        NSMutableString *subs = [NSMutableString string];
+                        int sn = 0;
+                        for (UIView *sv2 in v.subviews) {
+                            if (sn++ >= 6) break;
+                            [subs appendFormat:@" %@[h=%d a=%.2f f=%@]", NSStringFromClass([sv2 class]) ?: @"?",
+                             sv2.hidden ? 1 : 0, sv2.alpha, NSStringFromCGRect([sv2 convertRect:sv2.bounds toView:nil])];
+                        }
+                        TEDiagLog(@"SCENEDIAG fg=%@ fgh=%d fga=%.2f fgf=%@ subs:%@ chain:%@",
+                                  fg ? (NSStringFromClass([fg class]) ?: @"?") : @"nil",
+                                  fg ? (fg.hidden ? 1 : 0) : -1, fg ? fg.alpha : -1.0,
+                                  fg ? NSStringFromCGRect([fg convertRect:fg.bounds toView:nil]) : @"?", subs, ch);
+                    }
                     if (outCount) *outCount = count;
                     return v;
                 }
