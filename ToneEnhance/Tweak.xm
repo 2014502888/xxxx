@@ -32,6 +32,17 @@
 extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
 
 static NSString * const kTEPrefsDomain = @"com.chinapost.toneenhance";
+
+static int gTETraceCount = 0;
+static void TETrace(NSString *msg) {
+    if (gTETraceCount > 90) return;
+    gTETraceCount++;
+    CFStringRef oldRef = (CFStringRef)CFPreferencesCopyAppValue(CFSTR("__teTrace"), (CFStringRef)kTEPrefsDomain);
+    NSString *old = oldRef ? [(NSString *)oldRef autorelease] : @"";
+    NSString *out = [NSString stringWithFormat:@"%@[%d] %@\n", old, gTETraceCount, msg ?: @""];
+    CFPreferencesSetAppValue(CFSTR("__teTrace"), (__bridge CFStringRef)out, (__bridge CFStringRef)kTEPrefsDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
+}
 static NSString * const kShotKey         = @"shotEnhance";
 static NSString * const kDoubleHomeKey   = @"doubleTapLockHome";
 static NSString * const kDoubleLockKey   = @"doubleTapLockScreen";
@@ -3418,6 +3429,7 @@ static TEStatusBarOverlayHost *TEOverlayHostForForegroundView(UIView *fg) {
     for (int i = 0; i < kTEOverlayHostMax; i++) {
         if (gTEOverlayHosts[i].fg == fg) return &gTEOverlayHosts[i];
     }
+    TETrace([NSString stringWithFormat:@"host create fg=%@", NSStringFromClass([fg class])]);
 
     // 清理已经脱离窗口树的旧宿主，腾出槽位
     for (int i = 0; i < kTEOverlayHostMax; i++) {
@@ -3441,6 +3453,7 @@ static TEStatusBarOverlayHost *TEOverlayHostForForegroundView(UIView *fg) {
     [fg addSubview:host->netLabel];
     [fg addSubview:host->batteryLabel];
     [fg addSubview:host->chargeLabel];
+    TETrace(@"host labels added");
 
     if (gTEOverlayServicesStarted) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -3463,6 +3476,7 @@ static void TEScanForegroundViewsInView(UIView *v, NSInteger depth) {
 }
 
 static void TEEnsureStatusBarOverlayHosts(void) {
+    TETrace(@"ensure hosts begin");
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (!w) continue;
         NSString *wcls = NSStringFromClass([w class]) ?: @"";
@@ -3473,23 +3487,12 @@ static void TEEnsureStatusBarOverlayHosts(void) {
             TEScanForegroundViewsInView(w, 0);
         }
     }
-}
-
-static void TEStatusBarForegroundDidMoveHook(id self, SEL _cmd) {
-    IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
-    if (![self isKindOfClass:[UIView class]]) return;
-    if ([NSThread isMainThread]) {
-        TEOverlayHostForForegroundView((UIView *)self);
-    } else {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            TEOverlayHostForForegroundView((UIView *)self);
-        });
-    }
+    TETrace(@"ensure hosts end");
 }
 
 static void TEInstallStatusOverlayHooks(void) {
-    TEHookClassSelector("_UIStatusBarForegroundView", "didMoveToWindow", (IMP)TEStatusBarForegroundDidMoveHook);
+    // 不 hook 状态栏视图生命周期，避免在 SpringBoard 启动早期插入子视图导致卡死；
+    // 现有状态栏实例在启动后已存在，由 1Hz tick 扫描挂载，新实例最多 1 秒内挂载。
 }
 
 static UIView *TEFindClockViewInForeground(UIView *v, NSInteger depth) {
@@ -3874,6 +3877,7 @@ static CGRect TEClampedOverlayFrame(CGPoint origin, CGSize size) {
 }
 
 static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics) {
+    TETrace(@"update labels begin");
     TEEnsureStatusBarOverlayHosts();
 
     BOOL cover = TEOverlayCoverSheetPresented();
@@ -3934,6 +3938,7 @@ static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics) {
                                          chgSize, chgWeight, NO, color, shadow, offset);
         }
     }
+    TETrace(@"update labels end");
 }
 
 static void TECommitStatusBarSignature(void) {
@@ -3982,17 +3987,23 @@ static void TEDiagDumpOverlayHosts(void) {
 
 static void TEOverlayTick(void) {
     CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
+    TETrace(@"tick begin");
     TEUpdateNetworkSpeedSample();
+    TETrace(@"tick after netsample");
     TEUpdateStatusBarTimeState();
+    TETrace(@"tick after sbstate");
 
     BOOL needBattery = TEPrefBool(kBatteryInfoEnabledKey, YES) ||
                        TEPrefBool(kChargePowerEnabledKey, YES);
     TEBatteryMetrics metrics;
     memset(&metrics, 0, sizeof(metrics));
     if (needBattery) metrics = TEGetBatteryMetrics();
+    TETrace(@"tick after battery");
 
     TEUpdateAllOverlayLabels(metrics);
+    TETrace(@"tick after labels");
     TEDiagDumpOverlayHosts();
+    TETrace(@"tick after diag");
     TECommitStatusBarSignature();
 }
 
@@ -4061,6 +4072,7 @@ static void TERegisterRespringListener(void) {
     @autoreleasepool {
         NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
         if ([bid isEqualToString:@"com.apple.springboard"]) {
+            TETrace(@"ctor springboard begin");
             TERegisterRespringListener();
             TEPublishPhoneStates();
             TEInstallAudioHooks();
@@ -4069,7 +4081,9 @@ static void TERegisterRespringListener(void) {
             TEInstallGestureObservers();
             TEInstallSpringBoardFeatureHooks();
             TEInstallStatusOverlayHooks();
+            TETrace(@"ctor before overlay services");
             TEStartStatusOverlayServices();
+            TETrace(@"ctor springboard end");
 
             // 部分框架类加载略晚，补扫（已 hook 的会跳过）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
