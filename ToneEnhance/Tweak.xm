@@ -5965,32 +5965,32 @@ static void TEDiagTraceModernTick(void) {
     if (now > sTraceUntil || !cv) return;
     sTraceTick++;
 
-    UIWindow *sw = nil;
-    UIWindow *stw = nil;
-    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
-        NSString *wc = NSStringFromClass([w class]) ?: @"";
-        if ([wc rangeOfString:@"SwitcherWindow"].location != NSNotFound && !sw) sw = w;
-        if ([wc rangeOfString:@"StatusBarWindow"].location != NSNotFound && !stw) stw = w;
-    }
     NSMutableString *info = [NSMutableString string];
-    UIWindow *wins[2] = { stw, sw };
-    for (int k = 0; k < 2; k++) {
-        UIWindow *w = wins[k];
-        if (!w) { [info appendFormat:@" w%d=nil", k]; continue; }
+    NSArray *allWins = TEAllWindowsIncludingScenes();
+    [info appendFormat:@" wins=%lu", (unsigned long)allWins.count];
+    for (UIWindow *w in allWins) {
+        if (!w) continue;
         NSMutableArray *q = [NSMutableArray arrayWithObject:w];
         NSUInteger head = 0;
-        UIView *found = nil;
+        int mc = 0;
         while (head < q.count && head < 40000) {
             UIView *v = (UIView *)[q objectAtIndex:head];
             head++;
             NSString *cls = NSStringFromClass([v class]) ?: @"";
-            if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) { found = v; break; }
+            if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) {
+                mc++;
+                if (mc <= 4) {
+                    CALayer *pl = v.layer.presentationLayer ?: v.layer;
+                    BOOL hasCv = NO;
+                    for (UIView *x = cv; x; x = x.superview) if (x == v) { hasCv = YES; break; }
+                    CGRect fr = [v convertRect:v.bounds toView:nil];
+                    [info appendFormat:@" M[win=%@ wl=%.0f wa=%.2f ptr=%p a=%.2f plo=%.2f h=%d f=(%.0f,%.0f,%.0f,%.0f) cv=%d]",
+                     NSStringFromClass([w class]) ?: @"?", w.windowLevel, w.alpha, (__bridge void *)v,
+                     v.alpha, pl.opacity, v.hidden ? 1 : 0, fr.origin.x, fr.origin.y, fr.size.width, fr.size.height, hasCv ? 1 : 0];
+                }
+            }
             for (UIView *s in v.subviews) [q addObject:s];
         }
-        if (!found) { [info appendFormat:@" w%d=none", k]; continue; }
-        CALayer *pl = found.layer.presentationLayer ?: found.layer;
-        [info appendFormat:@" w%d[%p h=%d a=%.2f lo=%.2f plo=%.2f wh=%d]", k, (__bridge void *)found,
-         found.hidden ? 1 : 0, found.alpha, found.layer.opacity, pl.opacity, w.hidden ? 1 : 0];
     }
     NSMutableString *chain = [NSMutableString string];
     UIView *a = cv;
