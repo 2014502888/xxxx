@@ -3458,7 +3458,7 @@ static void TELayoutValueInlinePill(UIView *pill) {
     CGFloat stepTitleX = stepPillX - stepGap - stepTitleW;
     _stepTitleLabel.frame = CGRectMake(stepTitleX, 8.0, stepTitleW, 28.0);
     _stepPill.frame = CGRectMake(stepPillX, 8.0, stepPillW, 28.0);
-    _posLabel.frame = CGRectMake(left, 8.0, MAX(40.0, stepTitleX - 6.0 - left), 30.0);
+    _posLabel.frame = CGRectMake(left, 6.0, MAX(40.0, stepTitleX - 6.0 - left), 30.0);
 
     // 第 2 行：← → ↑ ↓
     CGFloat gap = 6.0;
@@ -3785,6 +3785,8 @@ static BOOL TEPrefsColorMatches(UIColor *color, UIColor *target, UITraitCollecti
 
 static void TEPrefsApplyPickCellAttributedStyle(UITableViewCell *cell) {
     if (![cell respondsToSelector:@selector(textLabel)]) return;
+    // 关闭 cell 高亮反馈，避免点击时白色前缀文案被系统高亮成蓝色闪一下
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
     UILabel *label = cell.textLabel;
     NSString *full = label.text;
     if (![full isKindOfClass:[NSString class]] || full.length == 0) return;
