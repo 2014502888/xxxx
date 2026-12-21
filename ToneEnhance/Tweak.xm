@@ -54,8 +54,9 @@ static void TEDbgLog(const char *fmt, ...) {
         if (sLog.length > 12000) {
             [sLog deleteCharactersInRange:NSMakeRange(0, sLog.length - 9000)];
         }
-        CFPreferencesSetAppValue(CFSTR("log"), (CFStringRef)sLog, CFSTR("com.chinapost.toneenhance.dbglog"));
-        CFPreferencesAppSynchronize(CFSTR("com.chinapost.toneenhance.dbglog"));
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        [ud setObject:[NSString stringWithString:sLog] forKey:@"te_dbg_log"];
+        [ud synchronize];
     }
 }
 
