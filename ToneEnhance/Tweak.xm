@@ -28,6 +28,8 @@
 #import <net/if.h>
 #import <net/if_var.h>
 #import <IOKit/IOKitLib.h>
+#import <syslog.h>
+#import <stdarg.h>
 #import "ToneEnhanceIcons.h"
 
 extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
@@ -3450,14 +3452,13 @@ static void TELayoutValueInlinePill(UIView *pill) {
     CGFloat left = 16.0;
     CGFloat right = w - 16.0;
 
-    // 第 1 行：左侧位置标题 + 居中「位移 − Npt +」
+    // 第 1 行：左侧位置标题 + 靠右紧贴「位移 − Npt +」（右侧 + 与第 3 行最右 + 对齐）
     CGFloat stepTitleW = 38.0, stepPillW = 108.0, stepGap = 6.0;
-    CGFloat stepGroupW = stepTitleW + stepGap + stepPillW;
-    CGFloat stepGroupX = floor((w - stepGroupW) * 0.5);
-    if (stepGroupX < left) stepGroupX = left;
-    _stepTitleLabel.frame = CGRectMake(stepGroupX, 8.0, stepTitleW, 28.0);
-    _stepPill.frame = CGRectMake(stepGroupX + stepTitleW + stepGap, 8.0, stepPillW, 28.0);
-    _posLabel.frame = CGRectMake(left, 8.0, MAX(40.0, stepGroupX - 6.0 - left), 30.0);
+    CGFloat stepPillX = right - stepPillW;
+    CGFloat stepTitleX = stepPillX - stepGap - stepTitleW;
+    _stepTitleLabel.frame = CGRectMake(stepTitleX, 8.0, stepTitleW, 28.0);
+    _stepPill.frame = CGRectMake(stepPillX, 8.0, stepPillW, 28.0);
+    _posLabel.frame = CGRectMake(left, 8.0, MAX(40.0, stepTitleX - 6.0 - left), 30.0);
 
     // 第 2 行：← → ↑ ↓
     CGFloat gap = 6.0;
@@ -5576,7 +5577,112 @@ static void TECommitStatusBarSignature(void) {
     gTELastAppliedSBSig = [sig copy];
 }
 
+// ===== 临时诊断：状态栏视图层级日志（定位原生隐藏逻辑，完成后移除） =====
+static void TEDiagLog(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *s = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    syslog(LOG_INFO, "TEDIAG %s", s.UTF8String);
+    [s release];
+}
+
+static void TEDiagDumpView(UIView *v, NSInteger depth, NSInteger maxDepth, NSInteger *budget) {
+    if (!v || depth > maxDepth || !budget || *budget <= 0) return;
+    (*budget)--;
+    NSString *cls = NSStringFromClass([v class]) ?: @"?";
+    CGRect r = [v convertRect:v.bounds toView:nil];
+    NSString *extra = @"";
+    id t = TEViewTextValue(v);
+    if ([t isKindOfClass:[NSString class]] && [(NSString *)t length] > 0 && [(NSString *)t length] < 40) {
+        NSString *flat = [(NSString *)t stringByReplacingOccurrencesOfString:@"\n" withString:@"\\n"];
+        extra = [NSString stringWithFormat:@" text=%@", flat];
+    }
+    NSMutableString *pad = [NSMutableString string];
+    for (NSInteger i = 0; i < depth; i++) [pad appendString:@"  "];
+    TEDiagLog(@"V %@%@ f=(%.0f,%.0f,%.0f,%.0f) h=%d a=%.2f%@%@",
+              pad, cls, r.origin.x, r.origin.y, r.size.width, r.size.height,
+              v.hidden ? 1 : 0, v.alpha, v.clipsToBounds ? @" clip" : @"", extra);
+    for (UIView *sub in v.subviews) {
+        if (*budget <= 0) break;
+        TEDiagDumpView(sub, depth + 1, maxDepth, budget);
+    }
+}
+
+static void TEDiagDumpStatusBarTree(NSString *tag) {
+    TEDiagLog(@"=== TREE %@ ===", tag ?: @"");
+    NSArray<UIWindow *> *wins = TEAllWindowsIncludingScenes();
+    TEDiagLog(@"windows=%lu", (unsigned long)wins.count);
+    for (UIWindow *w in wins) {
+        if (!w) continue;
+        NSString *wc = NSStringFromClass([w class]) ?: @"?";
+        BOOL interesting = ([wc rangeOfString:@"StatusBar"].location != NSNotFound) ||
+                           (w.windowLevel >= 900.0);
+        CGRect wr = [w convertRect:w.bounds toWindow:nil];
+        UIColor *bg = w.backgroundColor;
+        TEDiagLog(@"WIN %@%@ lvl=%.1f f=(%.0f,%.0f,%.0f,%.0f) h=%d a=%.2f scene=%d bg=%@",
+                  interesting ? @"* " : @"", wc, w.windowLevel,
+                  wr.origin.x, wr.origin.y, wr.size.width, wr.size.height,
+                  w.hidden ? 1 : 0, w.alpha, w.windowScene ? 1 : 0, bg ?: @"nil");
+        if (!interesting) continue;
+        NSInteger budget = 220;
+        for (UIView *sub in w.subviews) {
+            if (budget <= 0) break;
+            TEDiagDumpView(sub, 1, 7, &budget);
+        }
+    }
+    BOOL mHidden = NO;
+    CGRect mFrame = CGRectZero;
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if ([sc isKindOfClass:[UIWindowScene class]]) {
+            UIStatusBarManager *m = ((UIWindowScene *)sc).statusBarManager;
+            if (m) { mHidden = m.isStatusBarHidden; mFrame = m.statusBarFrame; break; }
+        }
+    }
+    TEDiagLog(@"MGR hidden=%d frame=(%.0f,%.0f,%.0f,%.0f)", mHidden ? 1 : 0,
+              mFrame.origin.x, mFrame.origin.y, mFrame.size.width, mFrame.size.height);
+    id sbmgr = TESBStatusBarManagerInstance2();
+    SEL hiddenSel = NSSelectorFromString(@"isFrontmostStatusBarHidden");
+    if (sbmgr && [sbmgr respondsToSelector:hiddenSel]) {
+        BOOL h = ((BOOL (*)(id, SEL))objc_msgSend)(sbmgr, hiddenSel);
+        TEDiagLog(@"SBMGR frontHidden=%d", h ? 1 : 0);
+    }
+}
+
+static void TEDiagStateCheck(void) {
+    static NSString *sLastKey = nil;
+    static CFAbsoluteTime sLastDump = 0.0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    BOOL mHidden = NO;
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if ([sc isKindOfClass:[UIWindowScene class]]) {
+            UIStatusBarManager *m = ((UIWindowScene *)sc).statusBarManager;
+            if (m) { mHidden = m.isStatusBarHidden; break; }
+        }
+    }
+    BOOL frontHidden = NO;
+    id sbmgr = TESBStatusBarManagerInstance2();
+    SEL hiddenSel = NSSelectorFromString(@"isFrontmostStatusBarHidden");
+    if (sbmgr && [sbmgr respondsToSelector:hiddenSel]) {
+        frontHidden = ((BOOL (*)(id, SEL))objc_msgSend)(sbmgr, hiddenSel);
+    }
+    BOOL cover = TEOverlayCoverSheetPresented();
+    BOOL cc = TEControlCenterPresented();
+    BOOL tvVis = gTEStatusBarTimeView ? TEViewVisibleForStatusBar(gTEStatusBarTimeView) : NO;
+    NSString *key = [NSString stringWithFormat:@"m%d f%d c%d cc%d tv%d", mHidden, frontHidden, cover, cc, tvVis];
+    if (!sLastKey || ![key isEqualToString:sLastKey]) {
+        TEDiagLog(@"STATE %@", key);
+        [sLastKey release];
+        sLastKey = [key copy];
+        if (now - sLastDump > 0.4) {
+            sLastDump = now;
+            TEDiagDumpStatusBarTree(key);
+        }
+    }
+}
+
 static void TECheckStatusBarChange(void) {
+    TEDiagStateCheck();
     BOOL prevCover = gTECurrentCover;
     TEUpdateStatusBarTimeState();
 
@@ -5739,6 +5845,10 @@ static void TEStartStatusOverlayServices(void) {
         TECheckStatusBarChange();
     });
 
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        TEDiagDumpStatusBarTree(@"startup2s");
+    });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         TEOverlayTick();
