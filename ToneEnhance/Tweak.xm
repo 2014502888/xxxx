@@ -4165,7 +4165,11 @@ static void TECommitStatusBarSignature(void) {
 }
 
 static void TECheckStatusBarChange(void) {
+    BOOL prevCover = gTECurrentCover;
     TEUpdateStatusBarTimeState();
+    if (gTECurrentCover != prevCover) {
+        TEOverlayTick();
+    }
 
     // 注销后首次进入 App 时，App 状态栏实例（位于 SBMainSwitcherWindow）可能刚出现；
     // 若当前已知宿主全都不可见且宿主数量不足 3，节流补扫一次，避免悬浮迟迟不显示。
@@ -4185,12 +4189,6 @@ static void TECheckStatusBarChange(void) {
     if (hostCount < 3 && (vis <= 0.01 || fadingOut) && now - sLastEnsureScan > 0.15) {
         sLastEnsureScan = now;
         TEEnsureStatusBarOverlayHosts();
-    }
-
-    BOOL newCover = TEOverlayCoverSheetPresented();
-    if (newCover != gTECurrentCover) {
-        gTECurrentCover = newCover;
-        TEOverlayTick();
     }
 
     TERefreshOverlayStyleAndColor();
