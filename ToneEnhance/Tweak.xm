@@ -5072,19 +5072,21 @@ static BOOL TEStatusBarViewChainVisible(UIView *view) {
 }
 
 static BOOL TEStatusBarHostStillUsable(UIView *host) {
-    // 注意：控制中心/转场期间系统会临时隐藏或淡出状态栏，但宿主视图本身仍然有效。
-    // 这里不能再检查“当前可见”，否则每次打开/关闭控制中心都会把内容抢回悬浮窗，
-    // 关闭后要等下一轮扫描/布局才挂回去，表现为“原生的先出现，自定义的晚一拍”。
     if (!host || !host.window) return NO;
     if (!gTEOverlayContentView || gTEOverlayContentView.superview != host) return NO;
-    return YES;
+    UIView *modern = host;
+    for (UIView *v = host; v; v = v.superview) {
+        NSString *c = NSStringFromClass([v class]) ?: @"";
+        if ([c rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) { modern = v; break; }
+    }
+    return TEStatusBarViewChainVisible(modern);
 }
 
 static UIView *TEResolveStatusBarHostView(void) {
+    if (TEStatusBarHostStillUsable(gTEStatusBarHostView)) return gTEStatusBarHostView;
+
     UIView *statusBarWindowModern = nil;
     UIView *sceneLayoutModern = nil;
-    UIView *statusBarWindowHiddenModern = nil;
-    UIView *sceneLayoutHiddenModern = nil;
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (![w isKindOfClass:[UIWindow class]]) continue;
         if (w == gTEFloatingOverlayWindow) continue;
@@ -5096,32 +5098,16 @@ static UIView *TEResolveStatusBarHostView(void) {
         BOOL isSceneLayoutWindow = ([wcls rangeOfString:@"SceneLayout"].location != NSNotFound);
         if (!isStatusBarWindow && !isSceneLayoutWindow) continue;
         UIView *modern = TEFindStatusBarModernRecursive(w, 0);
-        if (!modern) {
-            if (isStatusBarWindow && !statusBarWindowHiddenModern) statusBarWindowHiddenModern = w;
-            else if (isSceneLayoutWindow && !sceneLayoutHiddenModern) sceneLayoutHiddenModern = w;
-            continue;
-        }
-        if (isStatusBarWindow) {
-            if (TEStatusBarViewChainVisible(modern)) statusBarWindowModern = modern;
-            else if (!statusBarWindowHiddenModern) statusBarWindowHiddenModern = modern;
-        } else if (isSceneLayoutWindow) {
-            if (TEStatusBarViewChainVisible(modern)) sceneLayoutModern = modern;
-            else if (!sceneLayoutHiddenModern) sceneLayoutHiddenModern = modern;
-        }
+        if (!modern) continue;
+        if (isStatusBarWindow) statusBarWindowModern = modern;
+        else if (isSceneLayoutWindow) sceneLayoutModern = modern;
     }
-    // 优先当前真正显示的状态栏：桌面是 UIStatusBarWindow，App 前台是 SceneLayout。
-    if (statusBarWindowModern) return TEFindStatusBarForegroundView(statusBarWindowModern);
-    if (sceneLayoutModern) return TEFindStatusBarForegroundView(sceneLayoutModern);
-    // 控制中心展开等情况下两个状态栏都可能暂时不可见：
-    // 保留已经挂接的宿主，绝不切回悬浮窗，系统关闭控制中心时会连同状态栏一起带回来。
-    if (TEStatusBarHostStillUsable(gTEStatusBarHostView)) return gTEStatusBarHostView;
-    if (sceneLayoutHiddenModern) {
-        UIView *fg = TEFindStatusBarForegroundView(sceneLayoutHiddenModern);
-        if (fg) return fg;
+    // 桌面优先 UIStatusBarWindow；App 前台时该窗口 Modern alpha 为 0，改用 SceneLayout 的 Modern。
+    if (statusBarWindowModern && TEStatusBarViewChainVisible(statusBarWindowModern)) {
+        return TEFindStatusBarForegroundView(statusBarWindowModern);
     }
-    if (statusBarWindowHiddenModern) {
-        UIView *fg = TEFindStatusBarForegroundView(statusBarWindowHiddenModern);
-        if (fg) return fg;
+    if (sceneLayoutModern && TEStatusBarViewChainVisible(sceneLayoutModern)) {
+        return TEFindStatusBarForegroundView(sceneLayoutModern);
     }
     return nil;
 }
@@ -5713,11 +5699,6 @@ static void TEInstallStatusOverlayHooks(void) {
     if (uiSBCls) {
         TEHookMethodOnClass(uiSBCls, layoutSel, (IMP)TEStatusBarLayoutHook);
         TEHookMethodOnClass(uiSBCls, didMoveSel, (IMP)TEStatusBarDidMoveHook);
-    }
-    Class fgViewCls = objc_getClass("_UIStatusBarForegroundView");
-    if (fgViewCls) {
-        TEHookMethodOnClass(fgViewCls, layoutSel, (IMP)TEStatusBarLayoutHook);
-        TEHookMethodOnClass(fgViewCls, didMoveSel, (IMP)TEStatusBarDidMoveHook);
     }
     Class legacyCls = objc_getClass("UIStatusBar");
     if (legacyCls && legacyCls != uiSBCls) {
