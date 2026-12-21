@@ -3772,42 +3772,63 @@ static void TERefreshInlineViewsFromView(UIView *view) {
 }
 
 static BOOL gTEPrefsScanningInline = NO;
-static char kTEPickCellStyleAssocKey;
 
-static BOOL TEPrefsColorMatches(UIColor *color, UIColor *target, UITraitCollection *traits) {
-    if (!color || !target) return NO;
-    if ([color isEqual:target]) return YES;
-    if (@available(iOS 13.0, *)) {
-        return [[color resolvedColorWithTraitCollection:traits] isEqual:[target resolvedColorWithTraitCollection:traits]];
+static const NSInteger kTEPickValueLabelTag = 8803;
+
+static void TEPrefsResetPickCellStyle(UITableViewCell *cell) {
+    if (!cell) return;
+    UIView *v = [cell.contentView viewWithTag:kTEPickValueLabelTag];
+    if (v) [v removeFromSuperview];
+    if ([cell respondsToSelector:@selector(textLabel)]) {
+        cell.textLabel.highlightedTextColor = nil;
     }
-    return NO;
 }
 
 static void TEPrefsApplyPickCellAttributedStyle(UITableViewCell *cell) {
     if (![cell respondsToSelector:@selector(textLabel)]) return;
-    // 关闭 cell 高亮反馈，避免点击时白色前缀文案被系统高亮成蓝色闪一下
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
     UILabel *label = cell.textLabel;
     NSString *full = label.text;
     if (![full isKindOfClass:[NSString class]] || full.length == 0) return;
     NSRange colon = [full rangeOfString:@"："];
     if (colon.location == NSNotFound || NSMaxRange(colon) >= full.length) return;
-    UIColor *prefixColor = [label.attributedText attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
-    UIColor *optionColor = [label.attributedText attribute:NSForegroundColorAttributeName atIndex:NSMaxRange(colon) effectiveRange:NULL];
-    if (TEPrefsColorMatches(prefixColor, [UIColor labelColor], cell.traitCollection) &&
-        TEPrefsColorMatches(optionColor, [UIColor systemBlueColor], cell.traitCollection)) {
-        return;
-    }
-    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:full];
+    NSString *prefix = [full substringToIndex:NSMaxRange(colon)];
+    NSString *value = [full substringFromIndex:NSMaxRange(colon)];
+
+    // 关闭高亮反馈，并把前缀与选项值全部设为白色（labelColor）
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
     UIFont *font = label.font ?: [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-    [attr addAttributes:@{NSForegroundColorAttributeName: [UIColor labelColor], NSFontAttributeName: font}
-                  range:NSMakeRange(0, full.length)];
-    [attr addAttribute:NSForegroundColorAttributeName
-                 value:[UIColor systemBlueColor]
-                 range:NSMakeRange(NSMaxRange(colon), full.length - NSMaxRange(colon))];
-    label.attributedText = attr;
-    [attr release];
-    objc_setAssociatedObject(cell, &kTEPickCellStyleAssocKey, full, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIColor *textColor = [UIColor labelColor];
+    label.attributedText = nil;
+    label.text = prefix;
+    label.textColor = textColor;
+    label.highlightedTextColor = textColor;
+
+    UILabel *val = [cell.contentView viewWithTag:kTEPickValueLabelTag];
+    if (![val isKindOfClass:[UILabel class]]) {
+        val = [[UILabel alloc] initWithFrame:CGRectZero];
+        val.tag = kTEPickValueLabelTag;
+        val.userInteractionEnabled = NO;
+        val.textAlignment = NSTextAlignmentRight;
+        val.lineBreakMode = NSLineBreakByTruncatingTail;
+        val.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+        [cell.contentView addSubview:val];
+        [val release];
+    }
+    val.font = font;
+    val.textColor = textColor;
+    val.highlightedTextColor = textColor;
+    val.text = value;
+    val.hidden = NO;
+    [cell.contentView bringSubviewToFront:val];
+
+    CGFloat valueW = ceil([value sizeWithAttributes:@{NSFontAttributeName: font}].width) + 2.0;
+    CGFloat cvW = cell.contentView.bounds.size.width;
+    CGFloat cvH = cell.contentView.bounds.size.height;
+    CGFloat textH = ceil(font.lineHeight);
+    CGFloat y = cvH > 1.0 ? floor((cvH - textH) * 0.5) : 11.0;
+    // 选项值最右一个字紧贴卡片右边缘（右侧只留 4pt）
+    CGFloat rightEdge = cvW - 4.0;
+    val.frame = CGRectMake(MAX(label.frame.origin.x + 8.0, rightEdge - valueW), y, valueW, textH);
 }
 
 static UITableView *TEPrefsFindTableViewInView(UIView *view) {
@@ -3864,6 +3885,8 @@ static void TEPrefsScanVisibleInlineCells(id controller, UITableView *tableView)
             [action isEqualToString:@"te_battLayoutPick"] ||
             [action isEqualToString:@"te_shotVibPick"]) {
             TEPrefsApplyPickCellAttributedStyle(cell);
+        } else {
+            TEPrefsResetPickCellStyle(cell);
         }
         id keyObj = TEPrefsSpecifierPropertyValue(spec, @"key");
         NSString *key = [keyObj isKindOfClass:[NSString class]] ? (NSString *)keyObj : nil;
@@ -5580,17 +5603,24 @@ static void TECommitStatusBarSignature(void) {
 }
 
 // ===== 临时诊断：状态栏视图层级日志（定位原生隐藏逻辑，完成后移除） =====
+static NSMutableString *gTEDiagBuffer = nil;
+static void TEDiagFlush(void) {
+    if (!gTEDiagBuffer) return;
+    CFPreferencesSetAppValue(CFSTR("dump"), (__bridge CFStringRef)gTEDiagBuffer,
+                             CFSTR("com.chinapost.toneenhance.diag"));
+    CFPreferencesAppSynchronize(CFSTR("com.chinapost.toneenhance.diag"));
+}
 static void TEDiagLog(NSString *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     NSString *s = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
-    FILE *fp = fopen("/var/mobile/Library/Caches/te_diag.log", "a");
-    if (fp) {
-        fprintf(fp, "%.3f %s\n", CFAbsoluteTimeGetCurrent(), s.UTF8String);
-        fclose(fp);
+    if (!gTEDiagBuffer) gTEDiagBuffer = [[NSMutableString alloc] init];
+    [gTEDiagBuffer appendFormat:@"%.3f %@\n", CFAbsoluteTimeGetCurrent(), s];
+    if (gTEDiagBuffer.length > 180000) {
+        [gTEDiagBuffer deleteCharactersInRange:NSMakeRange(0, gTEDiagBuffer.length - 140000)];
     }
-    NSLog(@"[TEDIAG] %@", s);
+    fprintf(stderr, "[TEDIAG] %s\n", s.UTF8String);
     [s release];
 }
 
@@ -5654,6 +5684,7 @@ static void TEDiagDumpStatusBarTree(NSString *tag) {
         BOOL h = ((BOOL (*)(id, SEL))objc_msgSend)(sbmgr, hiddenSel);
         TEDiagLog(@"SBMGR frontHidden=%d", h ? 1 : 0);
     }
+    TEDiagFlush();
 }
 
 static void TEDiagStateCheck(void) {
@@ -5684,6 +5715,8 @@ static void TEDiagStateCheck(void) {
         if (now - sLastDump > 0.4) {
             sLastDump = now;
             TEDiagDumpStatusBarTree(key);
+        } else {
+            TEDiagFlush();
         }
     }
 }
