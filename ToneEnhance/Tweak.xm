@@ -4253,6 +4253,7 @@ static void TEPrefsRefreshOverlaySettingsUI(id controller) {
 
 static UIView *gTEOverlayContentView = nil;
 static UIView *gTEOverlayHostView = nil; // 当前挂载的原生状态栏前景视图（不持有）
+static UIView *gTEGraceWrapView = nil; // 过渡期挂到 SBAppSwitcherPageView 顶部的包装视图
 static void TECreateOverlayContentIfNeeded(void);
 static void TEEnsureOverlayContentAndHost(void);
 static UILabel *gTENetOverlayLabel = nil;
@@ -5441,56 +5442,33 @@ static UIView *TEFindVisibleStatusBarModernDeep(UIView *root, UIWindow *win, NSI
     return nil;
 }
 
-static UIView *TEFindStatusBarModernLooseInWindow(UIWindow *win, NSInteger *outCount) {
-    if (outCount) *outCount = 0;
-    if (!win) return nil;
-    NSMutableArray *q = [NSMutableArray arrayWithObject:win];
-    NSUInteger head = 0;
-    NSInteger count = 0;
-    CGSize screen = TEOverlayScreenSize();
-    while (head < q.count && head < 40000) {
-        UIView *v = (UIView *)[q objectAtIndex:head];
-        head++;
-        NSString *cls = NSStringFromClass([v class]) ?: @"";
-        if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) {
-            count++;
-            CALayer *ly = v.layer;
-            if (!v.hidden && v.alpha > 0.01 && !ly.hidden && ly.opacity > 0.01) {
-                CGRect r = [v convertRect:v.bounds toView:nil];
-                if (r.size.width >= 20.0 && r.size.height >= 8.0 &&
-                    CGRectIntersectsRect(r, CGRectMake(0.0, 0.0, screen.width, screen.height))) {
-                    static int sLooseLogged = 0;
-                    if (sLooseLogged < 3) {
-                        sLooseLogged++;
-                        NSMutableString *ch = [NSMutableString string];
-                        for (UIView *cur = v; cur; cur = cur.superview) {
-                            CALayer *cl = cur.layer;
-                            [ch appendFormat:@" %@[h=%d a=%.2f lo=%.2f f=%@]", NSStringFromClass([cur class]) ?: @"?",
-                             cur.hidden ? 1 : 0, cur.alpha, cl.opacity, NSStringFromCGRect([cur convertRect:cur.bounds toView:nil])];
-                            if (cur == win) break;
-                        }
-                        UIView *fg = TEFindForegroundViewInStatusBar(v, 0);
-                        NSMutableString *subs = [NSMutableString string];
-                        int sn = 0;
-                        for (UIView *sv2 in v.subviews) {
-                            if (sn++ >= 6) break;
-                            [subs appendFormat:@" %@[h=%d a=%.2f f=%@]", NSStringFromClass([sv2 class]) ?: @"?",
-                             sv2.hidden ? 1 : 0, sv2.alpha, NSStringFromCGRect([sv2 convertRect:sv2.bounds toView:nil])];
-                        }
-                        TEDiagLog(@"SCENEDIAG fg=%@ fgh=%d fga=%.2f fgf=%@ subs:%@ chain:%@",
-                                  fg ? (NSStringFromClass([fg class]) ?: @"?") : @"nil",
-                                  fg ? (fg.hidden ? 1 : 0) : -1, fg ? fg.alpha : -1.0,
-                                  fg ? NSStringFromCGRect([fg convertRect:fg.bounds toView:nil]) : @"?", subs, ch);
-                    }
-                    if (outCount) *outCount = count;
-                    return v;
-                }
-            }
-        }
-        for (UIView *sub in v.subviews) [q addObject:sub];
+static UIView *TEFindSwitcherPageHostAncestor(void) {
+    UIView *anchor = gTEOverlayHostView ?: (gTEOverlayContentView ? gTEOverlayContentView.superview : nil);
+    if (!anchor) return nil;
+    for (UIView *cur = anchor; cur; cur = cur.superview) {
+        NSString *cls = NSStringFromClass([cur class]) ?: @"";
+        if ([cls rangeOfString:@"SBAppSwitcherPageView"].location != NSNotFound) return cur;
     }
-    if (outCount) *outCount = count;
     return nil;
+}
+
+static UIView *TEGraceWrapForPageView(UIView *pageView) {
+    if (!pageView) return nil;
+    CGSize screen = TEOverlayScreenSize();
+    if (!gTEGraceWrapView) {
+        gTEGraceWrapView = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, screen.width, 47.0)];
+        gTEGraceWrapView.backgroundColor = [UIColor clearColor];
+        gTEGraceWrapView.userInteractionEnabled = NO;
+        gTEGraceWrapView.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    }
+    gTEGraceWrapView.frame = CGRectMake(0.0, 0.0, pageView.bounds.size.width, 47.0);
+    if (gTEGraceWrapView.superview != pageView) {
+        [gTEGraceWrapView removeFromSuperview];
+        [pageView addSubview:gTEGraceWrapView];
+    } else if (pageView.subviews.lastObject != gTEGraceWrapView) {
+        [pageView bringSubviewToFront:gTEGraceWrapView];
+    }
+    return gTEGraceWrapView;
 }
 
 static UIView *TEFindStatusBarHostView(void) {
@@ -5504,7 +5482,6 @@ static UIView *TEFindStatusBarHostView(void) {
     // 4) 控制中心自己的窗口（跳过）。
     UIWindow *statusWin = nil;
     UIWindow *switcherWin = nil;
-    UIWindow *sceneWin = nil;
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (!w) continue;
         NSString *wc = NSStringFromClass([w class]) ?: @"";
@@ -5514,8 +5491,6 @@ static UIView *TEFindStatusBarHostView(void) {
             if (!statusWin) statusWin = w;
         } else if ([wc rangeOfString:@"SwitcherWindow"].location != NSNotFound) {
             if (!switcherWin) switcherWin = w;
-        } else if ([wc rangeOfString:@"SceneLayout"].location != NSNotFound) {
-            if (!sceneWin) sceneWin = w;
         }
     }
     if (statusWin) {
@@ -5533,17 +5508,18 @@ static UIView *TEFindStatusBarHostView(void) {
         }
         if (modern) return TEOverlayHostFromStatusBarModern(modern);
     }
-    if (sceneWin) {
-        NSInteger scCount = 0;
-        UIView *modern = TEFindStatusBarModernLooseInWindow(sceneWin, &scCount);
-        static int sLastSceneHost = -1;
-        int scNow = modern ? 1 : 0;
-        if (scNow != sLastSceneHost) {
-            sLastSceneHost = scNow;
-            TEDiagLog(@"SCENEHOST count=%ld visible=%d", (long)scCount, scNow);
-        }
-        if (modern) return TEOverlayHostFromStatusBarModern(modern);
+    // 控制中心打开/收起过渡空窗期：App 自带状态栏（Switcher 窗口里的 Modern）被系统淡出约 1 秒，
+    // 此时窗口本体仍可见。把内容临时挂到页面容器（SBAppSwitcherPageView）顶部：
+    // CC 窗口盖在上面时看不到；CC 一消失立刻可见，不再等系统恢复 App 状态栏。
+    UIView *pageView = TEFindSwitcherPageHostAncestor();
+    UIView *wrap = TEGraceWrapForPageView(pageView);
+    static int sLastGrace = -1;
+    int grNow = wrap ? 1 : 0;
+    if (grNow != sLastGrace) {
+        sLastGrace = grNow;
+        TEDiagLog(@"GRACEHOST page=%@ ok=%d", pageView ? (NSStringFromClass([pageView class]) ?: @"?") : @"nil", grNow);
     }
+    if (wrap) return wrap;
     return nil;
 }
 
