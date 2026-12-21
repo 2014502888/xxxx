@@ -6252,6 +6252,12 @@ static void TEForceNativeClockHiddenIfNeeded(id self) {
     id t = TEViewTextValue(self);
     if (![t isKindOfClass:[NSString class]]) return;
     if (!TETextLooksLikeStatusBarClock(t)) return;
+    {
+        UIWindow *vw = ((UIView *)self).window;
+        NSString *vwc = vw ? (NSStringFromClass([vw class]) ?: @"") : @"";
+        // v2.7.41: 控制中心窗口里自己那套状态栏的时钟不要隐藏，控制中心内保持原生时间显示
+        if ([vwc rangeOfString:@"ControlCenter"].location != NSNotFound || [vwc rangeOfString:@"CCUI"].location != NSNotFound) return;
+    }
     TENativeClockEntryForView(self, YES);
     SEL setC = NSSelectorFromString(@"setTextColor:");
     if ([self respondsToSelector:setC]) {
@@ -6271,6 +6277,14 @@ static void TEStatusBarStringSetTextColorHook(id self, SEL _cmd, id color) {
     if (gTETimeFeatureEnabled) {
         id t = TEViewTextValue(self);
         if ([t isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(t)) {
+            {
+                UIWindow *vw = ((UIView *)self).window;
+                NSString *vwc = vw ? (NSStringFromClass([vw class]) ?: @"") : @"";
+                if ([vwc rangeOfString:@"ControlCenter"].location != NSNotFound || [vwc rangeOfString:@"CCUI"].location != NSNotFound) {
+                    ((void (*)(id, SEL, id))orig)(self, _cmd, color);
+                    return;
+                }
+            }
             TENativeClockEntryForView(self, YES);
             ((void (*)(id, SEL, id))orig)(self, _cmd, [UIColor clearColor]);
             return;
