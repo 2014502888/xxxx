@@ -3159,11 +3159,38 @@ static void TEUpdateStatusBarTimeState(void) {
 
     UIView *v = gTEStatusBarTimeView;
     if (!v) {
-        gTEStatusBarTimeVisible = NO;
-        gTEStatusBarTimeWindowLevel = 0.0;
-        if (gTEStatusBarTimeTextColor) { [gTEStatusBarTimeTextColor release]; gTEStatusBarTimeTextColor = nil; }
+        // 前台是第三方 App 时，SpringBoard 自己的 UIStatusBarWindow 可能隐藏；
+        // 此时回退到当前场景的 UIStatusBarManager 状态（样式 / 是否隐藏）。
+        UIWindowScene *sbScene = nil;
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if ([sc isKindOfClass:[UIWindowScene class]]) {
+                sbScene = (UIWindowScene *)sc;
+                break;
+            }
+        }
+        UIStatusBarManager *mgr = sbScene ? sbScene.statusBarManager : nil;
+        BOOL cover = TEOverlayCoverSheetPresented();
+        BOOL hidden = YES;
+        UIColor *textColor = nil;
+        if (mgr) {
+            hidden = mgr.isStatusBarHidden || (mgr.statusBarFrame.size.height <= 0.5);
+            textColor = (mgr.statusBarStyle == UIStatusBarStyleLightContent) ? [UIColor whiteColor] : [UIColor blackColor];
+        }
+        if (cover) {
+            textColor = [UIColor whiteColor];
+        }
+        gTEStatusBarTimeVisible = (mgr != nil) && !hidden;
+        gTEStatusBarTimeWindowLevel = UIWindowLevelStatusBar;
+        if (sbScene != gTEStatusBarTimeWindowScene) {
+            [sbScene retain];
+            [gTEStatusBarTimeWindowScene release];
+            gTEStatusBarTimeWindowScene = sbScene;
+        }
+        [textColor retain];
+        [gTEStatusBarTimeTextColor release];
+        gTEStatusBarTimeTextColor = textColor;
         if (gTEStatusBarTimeShadowColor) { [gTEStatusBarTimeShadowColor release]; gTEStatusBarTimeShadowColor = nil; }
-        if (gTEStatusBarTimeWindowScene) { [gTEStatusBarTimeWindowScene release]; gTEStatusBarTimeWindowScene = nil; }
+        gTEStatusBarTimeShadowOffset = CGSizeZero;
         return;
     }
 
