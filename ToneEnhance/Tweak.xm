@@ -6070,6 +6070,40 @@ static void TERegisterRespringListener(void) {
     });
 }
 
+// ===== v2.7.14 TEMP DIAG: 在 App 进程内检查状态栏视图是否由 App 自己渲染 =====
+static void TEDiagWalkForStatus(UIView *v, NSString *path, NSInteger depth, NSMutableString *out) {
+    if (!v || depth > 30) return;
+    NSString *cls = NSStringFromClass([v class]) ?: @"?";
+    NSString *cur = [path stringByAppendingFormat:@"/%@", cls];
+    if ([cls rangeOfString:@"StatusBar"].location != NSNotFound) {
+        CGRect r = [v convertRect:v.bounds toView:nil];
+        [out appendFormat:@"\nPH VIEW %@ f=(%.0f,%.0f,%.0f,%.0f) h=%d a=%.2f lh=%d lo=%.2f sub=%lu",
+         cur, r.origin.x, r.origin.y, r.size.width, r.size.height,
+         v.hidden ? 1 : 0, v.alpha, v.layer.hidden ? 1 : 0, v.layer.opacity, (unsigned long)v.subviews.count];
+    }
+    for (UIView *s in v.subviews) TEDiagWalkForStatus(s, cur, depth + 1, out);
+}
+
+static void TEDiagPhotosAppProcess(void) {
+    NSMutableString *out = [NSMutableString string];
+    [out appendFormat:@"PHOTODIAG start pid=%d bid=%@", getpid(), [NSBundle mainBundle].bundleIdentifier ?: @"?"];
+    NSArray *wins = TEAllWindowsIncludingScenes();
+    [out appendFormat:@"\nPH windows=%lu", (unsigned long)wins.count];
+    for (UIWindow *w in wins) {
+        NSString *wc = NSStringFromClass([w class]) ?: @"?";
+        [out appendFormat:@"\nPH WIN %@ lvl=%.1f h=%d a=%.2f lh=%d lo=%.2f f=(%.0f,%.0f,%.0f,%.0f) scene=%d",
+         wc, w.windowLevel, w.hidden ? 1 : 0, w.alpha, w.layer.hidden ? 1 : 0, w.layer.opacity,
+         w.bounds.origin.x, w.bounds.origin.y, w.bounds.size.width, w.bounds.size.height, w.windowScene ? 1 : 0];
+        TEDiagWalkForStatus(w, wc, 0, out);
+    }
+    NSString *line = out;
+    while (line.length > 0) {
+        NSUInteger n = MIN((NSUInteger)900, line.length);
+        NSLog(@"[PHOTODIAG] %@", [line substringToIndex:n]);
+        line = line.length > n ? [line substringFromIndex:n] : @"";
+    }
+}
+
 %ctor {
     @autoreleasepool {
         NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
@@ -6109,6 +6143,14 @@ static void TERegisterRespringListener(void) {
             });
         } else if ([bid isEqualToString:@"com.apple.mobileslideshow"]) {
             TEInstallPhotosHooks();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                TEDiagPhotosAppProcess();
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(7.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                TEDiagPhotosAppProcess();
+            });
         }
     }
 }
