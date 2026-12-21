@@ -63,6 +63,12 @@ static void TEDbgLog(const char *fmt, ...) {
     if (l > sizeof(b) - 2) l = sizeof(b) - 2;
     b[l++] = '\n';
     (void)sendto(sSock, b, l, 0, (struct sockaddr *)&sAddr, sizeof(sAddr));
+    NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"te_dbg.log"];
+    int fd = open(tmpPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        (void)write(fd, b, l);
+        close(fd);
+    }
 }
 
 static NSString * const kTEPrefsDomain = @"com.chinapost.toneenhance";
@@ -5933,19 +5939,8 @@ static void TERegisterRespringListener(void) {
     @autoreleasepool {
         NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
         if ([bid isEqualToString:@"com.apple.springboard"]) {
-            TEDbgLog("ctor begin");
-            TERegisterRespringListener();
-            TEPublishPhoneStates();
-            TEInstallAudioHooks();
-            TEInstallShotHooks();
-            TEInstallPageControlHook();
-            TEInstallGestureObservers();
-            TEInstallSpringBoardFeatureHooks();
-            TEDbgLog("ctor before overlay hooks origCount=%d", gOrigHookCount);
-            TEInstallStatusOverlayHooks();
-            TEDbgLog("ctor after overlay hooks origCount=%d", gOrigHookCount);
-            TEStartStatusOverlayServices();
-            TEDbgLog("ctor services started origCount=%d", gOrigHookCount);
+            TEDbgLog("ctor begin minimal");
+            return;
 
             // 部分框架类加载略晚，补扫（已 hook 的会跳过）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
