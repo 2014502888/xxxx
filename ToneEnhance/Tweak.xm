@@ -5444,41 +5444,35 @@ static UIView *TEFindVisibleStatusBarModernDeep(UIView *root, UIWindow *win, NSI
 
 static UIView *TEFindSwitcherPageHostAncestor(UIWindow *switcherWin) {
     if (!switcherWin) return nil;
-    CGSize screen = TEOverlayScreenSize();
+    // App 自带的状态栏（Switcher 窗口里的 UIStatusBar_Modern）在过渡期只是 alpha=0，本身仍在层级里；
+    // 从它向上找所属的 SBAppSwitcherPageView，保证拿到的是当前 App 这一页，而不是其它页面。
+    UIView *modern = nil;
     NSMutableArray *queue = [NSMutableArray arrayWithObject:switcherWin];
     NSUInteger head = 0;
-    UIView *best = nil;
-    CGFloat bestArea = 0.0;
-    UIView *pageViewLast = nil;
     while (head < queue.count && head < 40000) {
         UIView *v = (UIView *)[queue objectAtIndex:head];
         head++;
-        if (v != switcherWin) {
-            NSString *cls = NSStringFromClass([v class]) ?: @"";
-            if ([cls rangeOfString:@"SBAppSwitcherPageView"].location != NSNotFound ||
-                [cls rangeOfString:@"PageView"].location != NSNotFound) {
-                pageViewLast = v;
-                CGRect r = [v convertRect:v.bounds toView:nil];
-                CGFloat area = r.size.width * r.size.height;
-                if (!v.hidden && area > bestArea && r.size.width >= 200.0 && r.size.height >= 300.0) {
-                    bestArea = area;
-                    best = v;
-                }
-            }
-        }
+        NSString *cls = NSStringFromClass([v class]) ?: @"";
+        if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) { modern = v; break; }
         for (UIView *sub in v.subviews) [queue addObject:sub];
+    }
+    UIView *best = nil;
+    if (modern) {
+        for (UIView *cur = modern; cur; cur = cur.superview) {
+            NSString *cls = NSStringFromClass([cur class]) ?: @"";
+            if ([cls rangeOfString:@"SBAppSwitcherPageView"].location != NSNotFound) { best = cur; break; }
+        }
     }
     static int sLastPageDiag = -1;
     int pd = (best != nil) ? 1 : 0;
     if (pd != sLastPageDiag) {
         sLastPageDiag = pd;
-        TEDiagLog(@"PAGEVIEW best=%@ last=%@ area=%.0f/%d b=(%.0f,%.0f,%.0f,%.0f) sw=%.0fx%.0f",
+        TEDiagLog(@"PAGEVIEW modern=%@ best=%@ b=(%.0f,%.0f,%.0f,%.0f) sw=%.0fx%.0f",
+                  modern ? (NSStringFromClass([modern class]) ?: @"?") : @"nil",
                   best ? (NSStringFromClass([best class]) ?: @"?") : @"nil",
-                  pageViewLast ? (NSStringFromClass([pageViewLast class]) ?: @"?") : @"nil",
-                  bestArea, (int)queue.count,
                   best ? best.bounds.origin.x : 0.0, best ? best.bounds.origin.y : 0.0,
                   best ? best.bounds.size.width : 0.0, best ? best.bounds.size.height : 0.0,
-                  screen.width, screen.height);
+                  TEOverlayScreenSize().width, TEOverlayScreenSize().height);
     }
     return best;
 }
