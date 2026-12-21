@@ -5955,44 +5955,50 @@ static void TEDiagTraceModernTick(void) {
     static CFAbsoluteTime sTraceUntil = 0.0;
     static int sLastCc = -1;
     static UIView *sLastHost = nil;
+    static int sTraceTick = 0;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     int cc = TEControlCenterPresented() ? 1 : 0;
-    if (cc != sLastCc) { sLastCc = cc; sTraceUntil = now + 3.0; }
+    if (cc != sLastCc) { sLastCc = cc; sTraceUntil = now + 3.0; sTraceTick = 0; }
     UIView *cv = gTEOverlayContentView;
     UIView *sv = cv ? cv.superview : nil;
     if (gTEOverlayHostView != sLastHost) { sLastHost = gTEOverlayHostView; sTraceUntil = now + 3.0; }
     if (now > sTraceUntil || !cv) return;
+    sTraceTick++;
+
     UIWindow *sw = nil;
+    UIWindow *stw = nil;
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         NSString *wc = NSStringFromClass([w class]) ?: @"";
-        if ([wc rangeOfString:@"SwitcherWindow"].location != NSNotFound) { sw = w; break; }
+        if ([wc rangeOfString:@"SwitcherWindow"].location != NSNotFound && !sw) sw = w;
+        if ([wc rangeOfString:@"StatusBarWindow"].location != NSNotFound && !stw) stw = w;
     }
     NSMutableString *info = [NSMutableString string];
-    NSInteger count = 0;
-    if (sw) {
-        NSMutableArray *q = [NSMutableArray arrayWithObject:sw];
+    UIWindow *wins[2] = { stw, sw };
+    for (int k = 0; k < 2; k++) {
+        UIWindow *w = wins[k];
+        if (!w) { [info appendFormat:@" w%d=nil", k]; continue; }
+        NSMutableArray *q = [NSMutableArray arrayWithObject:w];
         NSUInteger head = 0;
+        UIView *found = nil;
         while (head < q.count && head < 40000) {
             UIView *v = (UIView *)[q objectAtIndex:head];
             head++;
             NSString *cls = NSStringFromClass([v class]) ?: @"";
-            if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) {
-                count++;
-                BOOL vis = TEStatusBarModernChainVisible(v, sw);
-                [info appendFormat:@" m%ld[%p h=%d a=%.2f lh=%d lo=%.2f vis=%d sv=%p]",
-                 (long)count, (__bridge void *)v, v.hidden ? 1 : 0, v.alpha,
-                 v.layer.hidden ? 1 : 0, v.layer.opacity, vis ? 1 : 0, (__bridge void *)v.superview];
-            }
-            for (UIView *sub in v.subviews) [q addObject:sub];
+            if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) { found = v; break; }
+            for (UIView *s in v.subviews) [q addObject:s];
         }
+        if (!found) { [info appendFormat:@" w%d=none", k]; continue; }
+        CALayer *pl = found.layer.presentationLayer ?: found.layer;
+        [info appendFormat:@" w%d[%p h=%d a=%.2f lo=%.2f plo=%.2f wh=%d]", k, (__bridge void *)found,
+         found.hidden ? 1 : 0, found.alpha, found.layer.opacity, pl.opacity, w.hidden ? 1 : 0];
     }
-    TEDiagLog(@"TRACE t=%.2f cc=%d cvh=%d cvwin=%d sv=%p host=%p same=%d svc=%lu last=%@ sw=%p cnt=%ld%@",
+    CALayer *cpl = cv.layer.presentationLayer ?: cv.layer;
+    CALayer *spl = sv ? (sv.layer.presentationLayer ?: sv.layer) : nil;
+    TEDiagLog(@"TRACE t=%.2f cc=%d cvh=%d cvwin=%d same=%d cvplo=%.2f svplo=%.2f%@",
               now, cc, cv.hidden ? 1 : 0, cv.window ? 1 : 0,
-              (__bridge void *)sv, (__bridge void *)gTEOverlayHostView,
               (sv && sv == gTEOverlayHostView) ? 1 : 0,
-              (unsigned long)sv.subviews.count,
-              sv.subviews.lastObject ? (NSStringFromClass([sv.subviews.lastObject class]) ?: @"?") : @"nil",
-              (__bridge void *)sw, (long)count, info);
+              cpl.opacity, spl ? spl.opacity : -1.0, info);
+    if ((sTraceTick % 4) == 0) TEDiagFlush();
 }
 
 static void TECheckStatusBarChange(void) {
