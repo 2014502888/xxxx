@@ -5414,6 +5414,33 @@ static void TEAttachOverlayContentToStatusBarHost(void) {
         if (!CGRectEqualToRect(gTEOverlayContentView.frame, want)) gTEOverlayContentView.frame = want;
     }
     if (host.subviews.lastObject != gTEOverlayContentView) [host bringSubviewToFront:gTEOverlayContentView];
+    // v2.7.12 TEMP DIAG: 红色探针块 + layer 状态诊断（定位 App 内已挂载但不可见）
+    static UIView *sTEProbeView = nil;
+    if (sTEProbeView.superview != host) {
+        [sTEProbeView removeFromSuperview];
+        [sTEProbeView release];
+        sTEProbeView = [[UIView alloc] initWithFrame:CGRectMake(4.0, 4.0, 40.0, 24.0)];
+        sTEProbeView.backgroundColor = [UIColor colorWithRed:1.0 green:0.0 blue:0.0 alpha:1.0];
+        sTEProbeView.userInteractionEnabled = NO;
+        [host addSubview:sTEProbeView];
+        [host bringSubviewToFront:gTEOverlayContentView];
+        CALayer *hl = host.layer;
+        CALayer *wl = host.window.layer;
+        TEDiagLog(@"PROBE attach host=%@ hl.hidden=%d hl.op=%.2f hl.mask=%@ hl.z=%.1f clip=%d win=%@ winHidden=%d winKey=%d winLayerHidden=%d",
+                  NSStringFromClass([host class]) ?: @"?",
+                  hl.hidden ? 1 : 0, hl.opacity,
+                  hl.mask ? (NSStringFromClass([hl.mask class]) ?: @"?") : @"nil",
+                  hl.zPosition, host.clipsToBounds ? 1 : 0,
+                  NSStringFromClass([host.window class]) ?: @"?",
+                  host.window.hidden ? 1 : 0, host.window.isKeyWindow ? 1 : 0, wl.hidden ? 1 : 0);
+        NSMutableString *chain = [NSMutableString string];
+        for (UIView *a = host; a; a = a.superview) {
+            [chain appendFormat:@"%@[h=%d a=%.2f lh=%d lo=%.2f]<- ",
+             NSStringFromClass([a class]) ?: @"?",
+             a.hidden ? 1 : 0, a.alpha, a.layer.hidden ? 1 : 0, a.layer.opacity];
+        }
+        TEDiagLog(@"PROBE chain %@", chain);
+    }
     gTEOverlayHostView = host;
 }
 
