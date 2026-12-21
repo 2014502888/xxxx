@@ -5231,6 +5231,24 @@ static void TEApplyNativeClockHiding(BOOL hide) {
 
 #pragma mark - 状态栏内嵌容器（挂到原生 _UIStatusBarForegroundView，跟随原生显隐）
 
+// v2.7.18 TEMP DIAG: 列出当前所有“真正可见窗口”里落在顶部状态栏区域的视图
+static NSInteger gTETopDiagCount = 0;
+static void TEDiagSearchTopArea(UIView *v, NSString *win, NSInteger depth) {
+    if (!v || depth > 26 || gTETopDiagCount >= 140) return;
+    if (v == gTEOverlayContentView) return;
+    if (v.hidden || v.alpha <= 0.01 || v.layer.hidden || v.layer.opacity <= 0.01) return;
+    CGRect r = [v convertRect:v.bounds toView:nil];
+    if (r.size.width >= 12.0 && r.size.height >= 8.0 &&
+        r.origin.y < 47.0 && r.origin.y + r.size.height > 0.0 &&
+        r.origin.x + r.size.width > 0.0 && r.origin.x < 428.0) {
+        gTETopDiagCount++;
+        TEDiagLog(@"TOP [%@] %@ f=(%.0f,%.0f,%.0f,%.0f)",
+                  win ?: @"?", NSStringFromClass([v class]) ?: @"?",
+                  r.origin.x, r.origin.y, r.size.width, r.size.height);
+    }
+    for (UIView *s in v.subviews) TEDiagSearchTopArea(s, win, depth + 1);
+}
+
 static UILabel *TENewFloatingOverlayLabel(void) {
     UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
     label.backgroundColor = [UIColor clearColor];
@@ -5842,6 +5860,16 @@ static void TEDiagDumpStatusBarTree(NSString *tag) {
             TEDiagDumpView(sub, 1, maxDepth, &budget);
         }
     }
+    // v2.7.18 TEMP DIAG: 顶部状态栏区域可见视图扫描
+    gTETopDiagCount = 0;
+    TEDiagLog(@"=== TOPSCAN start ===");
+    for (UIWindow *w in wins) {
+        if (!w) continue;
+        if (w.hidden || w.alpha <= 0.01 || w.layer.hidden || w.layer.opacity <= 0.01) continue;
+        NSString *wc = NSStringFromClass([w class]) ?: @"?";
+        for (UIView *sub in w.subviews) TEDiagSearchTopArea(sub, wc, 1);
+    }
+    TEDiagLog(@"=== TOPSCAN end count=%ld ===", (long)gTETopDiagCount);
     BOOL mHidden = NO;
     CGRect mFrame = CGRectZero;
     for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
