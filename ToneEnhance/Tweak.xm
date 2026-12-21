@@ -5463,6 +5463,26 @@ static void TEAttachOverlayContentToStatusBarHost(void) {
         TEDiagLog(@"PROBE chain %@", chain);
     }
     gTEOverlayHostView = host;
+    // v2.7.16 TEST: 给宿主所在的 UIStatusBar_Modern 涂半透明红，验证哪个实例真正在屏幕上渲染
+    {
+        UIView *m = host;
+        while (m && [NSStringFromClass([m class]) rangeOfString:@"UIStatusBar_Modern"].location == NSNotFound) {
+            m = m.superview;
+        }
+        if (m) {
+            UIColor *red = [UIColor colorWithRed:1.0 green:0.0 blue:0.0 alpha:0.6];
+            if (![m.backgroundColor isEqual:red]) m.backgroundColor = red;
+            static CFAbsoluteTime sLastRedLog = 0.0;
+            CFAbsoluteTime nowRed = CFAbsoluteTimeGetCurrent();
+            if (nowRed - sLastRedLog > 3.0) {
+                sLastRedLog = nowRed;
+                CALayer *pl = (CALayer *)[m.layer presentationLayer];
+                TEDiagLog(@"REDMODERN win=%@ alpha=%.2f lo=%.2f plo=%.2f plh=%d h=%d",
+                          NSStringFromClass([m.window class]) ?: @"?", m.alpha, m.layer.opacity,
+                          pl ? pl.opacity : -1.0, pl ? (pl.hidden ? 1 : 0) : -1, m.hidden ? 1 : 0);
+            }
+        }
+    }
 }
 
 static void TEEnsureOverlayContentAndHost(void) {
