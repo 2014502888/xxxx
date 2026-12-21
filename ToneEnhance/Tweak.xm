@@ -3145,31 +3145,44 @@ static void TEDiagDumpSBState(void) {
      tv.window ? (NSStringFromClass([tv.window class]) ?: @"?") : @"nil",
      gTEStatusBarTimeWindowLevel, gTEStatusBarTimeTextColor];
     int c = 0;
+    int ww = 0;
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
         NSInteger visited = 0;
-        while (stack.count && c < 120 && visited < 4000) {
+        int foundInWin = 0;
+        while (stack.count && visited < 30000) {
             UIView *v = [stack lastObject];
             [stack removeLastObject];
             visited++;
             NSString *cls = NSStringFromClass([v class]) ?: @"";
             id text = TEViewTextValue(v);
-            BOOL interesting = ([cls rangeOfString:@"StatusBar"].location != NSNotFound) ||
-                               ([cls rangeOfString:@"Time"].location != NSNotFound) ||
-                               ([text isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(text));
+            BOOL isClockText = ([text isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(text));
+            BOOL interesting = isClockText || ([cls rangeOfString:@"StatusBar"].location != NSNotFound) || ([cls rangeOfString:@"Time"].location != NSNotFound);
             if (interesting) {
-                CGRect r = [v convertRect:v.bounds toView:nil];
-                [s appendFormat:@"V %@ txt=%@ hid=%d a=%.2f b=%@ r=%@ win=%@ lvl=%.0f vis=%d\n",
-                 cls, [text isKindOfClass:[NSString class]] ? text : @"", (int)v.hidden, v.alpha,
-                 NSStringFromCGRect(v.bounds), NSStringFromCGRect(r),
-                 v.window ? (NSStringFromClass([v.window class]) ?: @"?") : @"nil",
-                 v.window ? v.window.windowLevel : -1.0, (int)TEViewVisibleForStatusBar(v)];
-                c++;
+                foundInWin++;
+                if (c < 60) {
+                    CGRect r = [v convertRect:v.bounds toView:nil];
+                    [s appendFormat:@"V#%d %@ txt=%@ hid=%d a=%.2f b=%@ r=%@ win=%@ lvl=%.0f vis=%d\n",
+                     ww, cls, [text isKindOfClass:[NSString class]] ? text : @"", (int)v.hidden, v.alpha,
+                     NSStringFromCGRect(v.bounds), NSStringFromCGRect(r),
+                     v.window ? (NSStringFromClass([v.window class]) ?: @"?") : @"nil",
+                     v.window ? v.window.windowLevel : -1.0, (int)TEViewVisibleForStatusBar(v)];
+                    c++;
+                }
             }
-            for (UIView *sub in v.subviews) {
-                if (stack.count < 3000) [stack addObject:sub];
+            for (UIView *sub in v.subviews) [stack addObject:sub];
+        }
+        [s appendFormat:@"WIN#%d %@ visited=%ld found=%d remainingStack=%lu\n",
+         ww, NSStringFromClass([w class]) ?: @"?", (long)visited, foundInWin, (unsigned long)stack.count];
+        if ([NSStringFromClass([w class]) rangeOfString:@"RootScene"].location != NSNotFound) {
+            int si = 0;
+            for (UIView *sub in w.subviews) {
+                [s appendFormat:@"  ROOTSUB[%d] %@ f=%@ hid=%d a=%.2f nsubs=%lu\n",
+                 si++, NSStringFromClass([sub class]) ?: @"?", NSStringFromCGRect(sub.frame),
+                 (int)sub.hidden, sub.alpha, (unsigned long)sub.subviews.count];
             }
         }
+        ww++;
     }
     [s appendFormat:@"interesting=%d\n", c];
     CFPreferencesSetAppValue(CFSTR("__teDiagSB"), (__bridge CFStringRef)s,
