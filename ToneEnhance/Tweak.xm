@@ -3192,6 +3192,16 @@ static void TEAppendObjectDetail(NSMutableString *out, id obj, NSString *label) 
     }
     if (ivs) free(ivs);
     [out appendFormat:@"    I: %@\n", [ins componentsJoinedByString:@", "]];
+    if ([obj isKindOfClass:[NSObject class]]) {
+        NSArray *keys = @[@"style", @"legibilityStyle", @"foregroundColor", @"foregroundAlpha", @"overrideHeight"];
+        for (NSString *k in keys) {
+            SEL ks = NSSelectorFromString(k);
+            if ([obj respondsToSelector:ks]) {
+                id val = [obj valueForKey:k];
+                [out appendFormat:@"    %@=%@\n", k, val];
+            }
+        }
+    }
 }
 
 static void TEAppendSBStatusBarProbe(NSMutableString *out) {
