@@ -139,7 +139,7 @@
 			<key>key</key>
 			<string>hideSettingsAppList</string>
 			<key>label</key>
-			<string>设置页底部App列表折叠为 “应用设置”</string>
+			<string>设置页APP折叠为 “应用设置”</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -347,7 +347,7 @@
 			<key>key</key>
 			<string>hideCCSensorRecord</string>
 			<key>label</key>
-			<string>控制中心隐藏最近相机麦克风</string>
+			<string>控制中心隐藏最近相机/麦克风</string>
 		</dict>
 		<dict>
 			<key>cell</key>

@@ -3243,22 +3243,11 @@ static UILabel *TECreateInlineLabel(UIFont *font, UIColor *color, NSTextAlignmen
     return l;
 }
 
-static void TELayoutInlinePill(UIView *pill) {
-    if (!pill) return;
-    CGFloat pw = pill.bounds.size.width;
-    CGFloat ph = pill.bounds.size.height;
-    UIView *div = [pill viewWithTag:9001];
-    div.frame = CGRectMake(floor(pw * 0.5), 5.0, 0.5, MAX(1.0, ph - 10.0));
-    UIView *minus = [pill viewWithTag:9101];
-    UIView *plus = [pill viewWithTag:9102];
-    minus.frame = CGRectMake(0.0, 0.0, pw * 0.5, ph);
-    plus.frame = CGRectMake(pw * 0.5, 0.0, pw * 0.5, ph);
-}
-
 // 设置页直接内嵌的「位置 / 位移步长 / 四方向 / 字号 / 加粗」调节视图
 @interface TEOverlayInlineView : UIView {
     TEStatusOverlayKind _kind;
     UILabel *_posLabel;
+    UILabel *_stepTitleLabel;
     UILabel *_stepValueLabel;
     UILabel *_fontTitleLabel;
     UILabel *_weightTitleLabel;
@@ -3280,39 +3269,6 @@ static void TELayoutInlinePill(UIView *pill) {
 @end
 
 @implementation TEOverlayInlineView
-
-- (UIView *)te_makePillMinusAction:(SEL)minusSel plusAction:(SEL)plusSel
-                        minusButton:(UIButton **)outMinus plusButton:(UIButton **)outPlus {
-    UIView *pill = [[[UIView alloc] initWithFrame:CGRectZero] autorelease];
-    pill.backgroundColor = [UIColor secondarySystemFillColor];
-    pill.layer.cornerRadius = 8.0;
-    pill.clipsToBounds = YES;
-
-    UIButton *minus = [UIButton buttonWithType:UIButtonTypeCustom];
-    minus.tag = 9101;
-    [minus setTitle:@"−" forState:UIControlStateNormal];
-    [minus setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
-    minus.titleLabel.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightRegular];
-    [minus addTarget:self action:minusSel forControlEvents:UIControlEventTouchUpInside];
-    [pill addSubview:minus];
-
-    UIView *divider = [[[UIView alloc] initWithFrame:CGRectZero] autorelease];
-    divider.backgroundColor = [UIColor separatorColor];
-    divider.tag = 9001;
-    [pill addSubview:divider];
-
-    UIButton *plus = [UIButton buttonWithType:UIButtonTypeCustom];
-    plus.tag = 9102;
-    [plus setTitle:@"+" forState:UIControlStateNormal];
-    [plus setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
-    plus.titleLabel.font = [UIFont systemFontOfSize:21.0 weight:UIFontWeightRegular];
-    [plus addTarget:self action:plusSel forControlEvents:UIControlEventTouchUpInside];
-    [pill addSubview:plus];
-
-    if (outMinus) *outMinus = minus;
-    if (outPlus) *outPlus = plus;
-    return pill;
-}
 
 // 三段式步进控件：−  N  +
 - (UIView *)te_makeValuePillMinusAction:(SEL)minusSel plusAction:(SEL)plusSel
@@ -3399,16 +3355,24 @@ static void TELayoutValueInlinePill(UIView *pill) {
         UIColor *primary = [UIColor labelColor];
 
         _posLabel = [TECreateInlineLabel([UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold], primary, NSTextAlignmentLeft) retain];
-        _stepValueLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular], primary, NSTextAlignmentRight) retain];
+        _posLabel.adjustsFontSizeToFitWidth = YES;
+        _posLabel.minimumScaleFactor = 0.8;
+        _stepTitleLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium], primary, NSTextAlignmentLeft) retain];
+        _stepTitleLabel.text = @"位移";
         _fontTitleLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium], primary, NSTextAlignmentLeft) retain];
         _fontTitleLabel.text = @"字号";
         _weightTitleLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium], primary, NSTextAlignmentRight) retain];
         _weightTitleLabel.text = @"加粗";
+        [self addSubview:_posLabel];
+        [self addSubview:_stepTitleLabel];
         [self addSubview:_fontTitleLabel];
         [self addSubview:_weightTitleLabel];
 
-        _stepPill = [[self te_makePillMinusAction:@selector(te_stepMinus:) plusAction:@selector(te_stepPlus:)
-                                     minusButton:&_stepMinusButton plusButton:&_stepPlusButton] retain];
+        UILabel *stepValue = nil;
+        _stepPill = [[self te_makeValuePillMinusAction:@selector(te_stepMinus:) plusAction:@selector(te_stepPlus:)
+                                           minusButton:&_stepMinusButton plusButton:&_stepPlusButton
+                                            valueLabel:&stepValue] retain];
+        _stepValueLabel = [stepValue retain];
         UILabel *fontValue = nil;
         UILabel *weightValue = nil;
         _fontPill = [[self te_makeValuePillMinusAction:@selector(te_fontMinus:) plusAction:@selector(te_fontPlus:)
@@ -3435,6 +3399,7 @@ static void TELayoutValueInlinePill(UIView *pill) {
 
 - (void)dealloc {
     [_posLabel release];
+    [_stepTitleLabel release];
     [_stepValueLabel release];
     [_fontTitleLabel release];
     [_weightTitleLabel release];
@@ -3459,7 +3424,7 @@ static void TELayoutValueInlinePill(UIView *pill) {
     int weight = TEOverlayWeightPref(weightKey, legacyBoldKey);
 
     _posLabel.text = TEPrefsPositionTitleForKind(_kind);
-    _stepValueLabel.text = [NSString stringWithFormat:@"%.0fpt位移", step];
+    _stepValueLabel.text = [NSString stringWithFormat:@"%.0fpt", step];
     _fontValueLabel.text = [NSString stringWithFormat:@"%.0f", fontSize];
     _weightValueLabel.text = [NSString stringWithFormat:@"%d", weight];
 
@@ -3485,11 +3450,14 @@ static void TELayoutValueInlinePill(UIView *pill) {
     CGFloat left = 16.0;
     CGFloat right = w - 16.0;
 
-    // 第 1 行：网速显示位置 Npt位移 −+
-    CGFloat pillW = 72.0, pillH = 28.0, valueW = 78.0;
-    _stepPill.frame = CGRectMake(right - pillW, 9.0, pillW, pillH);
-    _stepValueLabel.frame = CGRectMake(_stepPill.frame.origin.x - 4.0 - valueW, 8.0, valueW, 30.0);
-    _posLabel.frame = CGRectMake(left, 8.0, MAX(60.0, _stepValueLabel.frame.origin.x - 4.0 - left), 30.0);
+    // 第 1 行：左侧位置标题 + 居中「位移 − Npt +」
+    CGFloat stepTitleW = 38.0, stepPillW = 108.0, stepGap = 6.0;
+    CGFloat stepGroupW = stepTitleW + stepGap + stepPillW;
+    CGFloat stepGroupX = floor((w - stepGroupW) * 0.5);
+    if (stepGroupX < left) stepGroupX = left;
+    _stepTitleLabel.frame = CGRectMake(stepGroupX, 8.0, stepTitleW, 28.0);
+    _stepPill.frame = CGRectMake(stepGroupX + stepTitleW + stepGap, 8.0, stepPillW, 28.0);
+    _posLabel.frame = CGRectMake(left, 8.0, MAX(40.0, stepGroupX - 6.0 - left), 30.0);
 
     // 第 2 行：← → ↑ ↓
     CGFloat gap = 6.0;
@@ -3506,7 +3474,7 @@ static void TELayoutValueInlinePill(UIView *pill) {
     _weightPill.frame = CGRectMake(right - valPillW, 86.0, valPillW, 28.0);
     _weightTitleLabel.frame = CGRectMake(right - valPillW - pairGap - titleW, 86.0, titleW, 28.0);
 
-    TELayoutInlinePill(_stepPill);
+    TELayoutValueInlinePill(_stepPill);
     TELayoutValueInlinePill(_fontPill);
     TELayoutValueInlinePill(_weightPill);
 }
