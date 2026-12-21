@@ -422,8 +422,8 @@
 			<string>网速显示方式</string>
 			<key>validTitles</key>
 			<array>
-				<string>两行显示（上行在上、下载在下）</string>
-				<string>一行显示（上行与下载并排）</string>
+				<string>上下两行显示</string>
+				<string>同排一行显示</string>
 			</array>
 			<key>validValues</key>
 			<array>
@@ -453,19 +453,11 @@
 		</dict>
 		<dict>
 			<key>action</key>
-			<string>te_netUpPrefixEdit</string>
+			<string>te_netPrefixEdit</string>
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>上行前缀：↑ （点此修改）</string>
-		</dict>
-		<dict>
-			<key>action</key>
-			<string>te_netDownPrefixEdit</string>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>下载前缀：↓ （点此修改）</string>
+			<string>网速前缀标识：以英文逗号 , 分割上下行前缀（留空时显示此说明，如 ↑,↓）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -514,8 +506,8 @@
 			<string>温度电流显示方式</string>
 			<key>validTitles</key>
 			<array>
-				<string>两行显示（温度在上、电流在下）</string>
-				<string>一行显示（温度与电流并排）</string>
+				<string>上下两行显示</string>
+				<string>同排一行显示</string>
 			</array>
 			<key>validValues</key>
 			<array>
@@ -545,19 +537,11 @@
 		</dict>
 		<dict>
 			<key>action</key>
-			<string>te_battTempPrefixEdit</string>
+			<string>te_battPrefixEdit</string>
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>温度前缀：温度 （点此修改）</string>
-		</dict>
-		<dict>
-			<key>action</key>
-			<string>te_battCurrentPrefixEdit</string>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>label</key>
-			<string>电流前缀：电流 （点此修改）</string>
+			<string>电池前缀标识：以英文逗号 , 分割温度/电流前缀（留空时显示此说明，如 温度,电流）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -605,7 +589,7 @@
 			<key>cell</key>
 			<string>PSButtonCell</string>
 			<key>label</key>
-			<string>充电前缀：充电 （点此修改）</string>
+			<string>充电前缀标识：自定义充电时显示的前缀（留空时显示此说明）</string>
 		</dict>
 		<dict>
 			<key>cell</key>

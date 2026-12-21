@@ -2375,6 +2375,7 @@ static NSString * const kNetSpeedWeightKey = @"netSpeedWeight";
 static NSString * const kNetSpeedBoldKey = @"netSpeedBold";
 static NSString * const kNetUpPrefixKey = @"netUpPrefix";
 static NSString * const kNetDownPrefixKey = @"netDownPrefix";
+static NSString * const kNetPrefixKey = @"netPrefix";
 
 static NSString * const kBatteryInfoEnabledKey = @"batteryInfoEnabled";
 static NSString * const kBatteryInfoLayoutKey = @"batteryInfoLayout";
@@ -2385,6 +2386,7 @@ static NSString * const kBatteryInfoWeightKey = @"batteryInfoWeight";
 static NSString * const kBatteryInfoBoldKey = @"batteryInfoBold";
 static NSString * const kBatteryTempPrefixKey = @"batteryTempPrefix";
 static NSString * const kBatteryCurrentPrefixKey = @"batteryCurrentPrefix";
+static NSString * const kBatteryPrefixKey = @"batteryPrefix";
 
 static NSString * const kChargePowerEnabledKey = @"chargePowerEnabled";
 static NSString * const kChargePowerShowOnLockKey = @"chargePowerShowOnLockScreen";
@@ -2516,12 +2518,76 @@ static void TEMigrateOverlayPrefsIfNeeded(void) {
     TESetPrefDouble(kOverlayMetricsVersionKey, (double)kTEOverlayMetricsVersion);
 }
 
+static NSString *TEPrefixTrim(NSString *value) {
+    return [(value ?: @"") stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+static BOOL TEPrefHasValue(NSString *key) {
+    CFPropertyListRef value = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                        (__bridge CFStringRef)kTEPrefsDomain);
+    if (!value) return NO;
+    CFRelease(value);
+    return YES;
+}
+
+static NSString *TEPrefixCombineOldKeys(NSString *keyA, NSString *defaultA,
+                                        NSString *keyB, NSString *defaultB) {
+    NSString *a = TEPrefixTrim(TEPrefString(keyA, defaultA));
+    NSString *b = TEPrefixTrim(TEPrefString(keyB, defaultB));
+    if (a.length == 0 && b.length == 0) return @"";
+    return [NSString stringWithFormat:@"%@,%@", a, b];
+}
+
+static void TEMigratePrefixKeysIfNeeded(void) {
+    static BOOL sMigrated = NO;
+    if (sMigrated) return;
+    sMigrated = YES;
+
+    if (!TEPrefHasValue(kNetPrefixKey)) {
+        TESetPrefString(kNetPrefixKey,
+                        TEPrefixCombineOldKeys(kNetUpPrefixKey, @"↑", kNetDownPrefixKey, @"↓"));
+    }
+    if (!TEPrefHasValue(kBatteryPrefixKey)) {
+        TESetPrefString(kBatteryPrefixKey,
+                        TEPrefixCombineOldKeys(kBatteryTempPrefixKey, @"温度",
+                                               kBatteryCurrentPrefixKey, @"电流"));
+    }
+    if (!TEPrefHasValue(kChargePowerPrefixKey)) {
+        TESetPrefString(kChargePowerPrefixKey, @"充电");
+    } else {
+        NSString *raw = TEPrefString(kChargePowerPrefixKey, @"充电");
+        NSString *trimmed = TEPrefixTrim(raw);
+        if (![trimmed isEqualToString:raw]) TESetPrefString(kChargePowerPrefixKey, trimmed);
+    }
+}
+
+static NSArray<NSString *> *TEPrefixPairFromRaw(NSString *raw) {
+    NSString *s = raw ?: @"";
+    NSRange comma = [s rangeOfString:@","];
+    if (comma.location == NSNotFound) {
+        return @[TEPrefixTrim(s), @""];
+    }
+    NSString *first = TEPrefixTrim([s substringToIndex:comma.location]);
+    NSString *second = TEPrefixTrim([s substringFromIndex:comma.location + 1]);
+    return @[first ?: @"", second ?: @""];
+}
+
+static NSString *TEPrefixPartForKey(NSString *key, NSString *defaultRaw, NSUInteger index) {
+    TEMigratePrefixKeysIfNeeded();
+    NSArray<NSString *> *parts = TEPrefixPairFromRaw(TEPrefString(key, defaultRaw));
+    return index < parts.count ? parts[index] : @"";
+}
+
+static NSString *TESinglePrefixForKey(NSString *key, NSString *defaultRaw) {
+    TEMigratePrefixKeysIfNeeded();
+    return TEPrefixTrim(TEPrefString(key, defaultRaw));
+}
+
 static NSString *TEPrefixDefaultForKey(NSString *key) {
-    if ([key isEqualToString:kNetUpPrefixKey]) return @"↑ ";
-    if ([key isEqualToString:kNetDownPrefixKey]) return @"↓ ";
-    if ([key isEqualToString:kBatteryTempPrefixKey]) return @"温度 ";
-    if ([key isEqualToString:kBatteryCurrentPrefixKey]) return @"电流 ";
-    if ([key isEqualToString:kChargePowerPrefixKey]) return @"充电 ";
+    if ([key isEqualToString:kNetPrefixKey]) return @"↑,↓";
+    if ([key isEqualToString:kBatteryPrefixKey]) return @"温度,电流";
+    if ([key isEqualToString:kChargePowerPrefixKey]) return @"充电";
     return @"";
 }
 
@@ -2606,11 +2672,14 @@ static CGSize TEPrefsEstimatedOverlaySize(TEStatusOverlayKind kind) {
         UIFont *smallFont = [UIFont systemFontOfSize:smallSize weight:TEWeightValueForLevel(weight)];
         CGSize bigSz = [@"88:88" sizeWithAttributes:@{NSFontAttributeName: bigFont}];
         CGSize weekSz = [@"周日" sizeWithAttributes:@{NSFontAttributeName: smallFont}];
-        CGSize dateSz = [@"88/88 冬月廿八" sizeWithAttributes:@{NSFontAttributeName: smallFont}];
+        CGSize dateSz = [@"88/88" sizeWithAttributes:@{NSFontAttributeName: smallFont}];
+        CGSize lunarSz = [@"冬月廿八" sizeWithAttributes:@{NSFontAttributeName: smallFont}];
         CGFloat bigH = ceil(bigFont.lineHeight);
         CGFloat smallH = ceil(smallFont.lineHeight);
-        CGFloat w = MAX(ceil(bigSz.width) + 2.0 + ceil(weekSz.width), ceil(dateSz.width));
-        CGFloat h = bigH + smallH - 1.0;
+        CGFloat leftColW = MAX(ceil(bigSz.width), ceil(dateSz.width) + 2.0);
+        CGFloat rightColW = MAX(ceil(weekSz.width), ceil(lunarSz.width));
+        CGFloat w = leftColW + 10.0 + rightColW;
+        CGFloat h = bigH + smallH - 2.0;
         return CGSizeMake(MAX(12.0, w + 12.0), MAX(10.0, h + 4.0));
     }
 
@@ -2622,8 +2691,8 @@ static CGSize TEPrefsEstimatedOverlaySize(TEStatusOverlayKind kind) {
     if (kind == TEStatusOverlayKindNetwork) {
         fontSize = (CGFloat)TEOverlayFontSizePref(kNetSpeedFontSizeKey);
         weightLevel = TEOverlayWeightPref(kNetSpeedWeightKey, kNetSpeedBoldKey);
-        NSString *upPrefix = TEPrefString(kNetUpPrefixKey, @"↑ ");
-        NSString *downPrefix = TEPrefString(kNetDownPrefixKey, @"↓ ");
+        NSString *upPrefix = TEPrefixPartForKey(kNetPrefixKey, @"↑,↓", 0);
+        NSString *downPrefix = TEPrefixPartForKey(kNetPrefixKey, @"↑,↓", 1);
         NSString *upLine = [NSString stringWithFormat:@"%@999.99MB/s", upPrefix ?: @""];
         NSString *downLine = [NSString stringWithFormat:@"%@999.99MB/s", downPrefix ?: @""];
         BOOL swap = TEPrefBool(kNetSpeedSwapKey, NO);
@@ -2640,9 +2709,9 @@ static CGSize TEPrefsEstimatedOverlaySize(TEStatusOverlayKind kind) {
     } else if (kind == TEStatusOverlayKindBattery) {
         fontSize = (CGFloat)TEOverlayFontSizePref(kBatteryInfoFontSizeKey);
         weightLevel = TEOverlayWeightPref(kBatteryInfoWeightKey, kBatteryInfoBoldKey);
-        NSString *tempPrefix = TEPrefString(kBatteryTempPrefixKey, @"温度 ");
-        NSString *currPrefix = TEPrefString(kBatteryCurrentPrefixKey, @"电流 ");
-        NSString *line1 = [NSString stringWithFormat:@"%@99.9°C", tempPrefix ?: @""];
+        NSString *tempPrefix = TEPrefixPartForKey(kBatteryPrefixKey, @"温度,电流", 0);
+        NSString *currPrefix = TEPrefixPartForKey(kBatteryPrefixKey, @"温度,电流", 1);
+        NSString *line1 = [NSString stringWithFormat:@"%@99.9°", tempPrefix ?: @""];
         NSString *line2 = [NSString stringWithFormat:@"%@9999mA", currPrefix ?: @""];
         BOOL swap = TEPrefBool(kBatteryInfoSwapKey, NO);
         NSString *first = swap ? line2 : line1;
@@ -2658,7 +2727,7 @@ static CGSize TEPrefsEstimatedOverlaySize(TEStatusOverlayKind kind) {
     } else {
         fontSize = (CGFloat)TEOverlayFontSizePref(kChargePowerFontSizeKey);
         weightLevel = TEOverlayWeightPref(kChargePowerWeightKey, kChargePowerBoldKey);
-        NSString *prefix = TEPrefString(kChargePowerPrefixKey, @"充电 ");
+        NSString *prefix = TESinglePrefixForKey(kChargePowerPrefixKey, @"充电");
         sample = [NSString stringWithFormat:@"%@99.9W", prefix ?: @""];
         multiline = NO;
     }
@@ -2686,22 +2755,21 @@ static CGPoint TEClampPrefsPosition(TEStatusOverlayKind kind, CGPoint p) {
 
 #pragma mark 设置页：摘要 / 位图化调节面板
 
-static NSString *TEPrefsDisplayPrefix(NSString *prefix) {
-    if (!prefix || prefix.length == 0) return @"（空）";
-    return [NSString stringWithFormat:@"“%@”", prefix];
-}
-
-static void TEPrefsPresentPrefixEditor(id controller, NSString *key, NSString *title) {
+static void TEPrefsPresentPrefixEditor(id controller, NSString *key, NSString *title, NSString *placeholder) {
     if (![controller isKindOfClass:[UIViewController class]]) return;
     UIViewController *vc = (UIViewController *)controller;
     NSString *current = TEPrefString(key, TEPrefixDefaultForKey(key));
+    NSString *message = [key isEqualToString:kChargePowerPrefixKey]
+        ? @"留空表示不显示前缀，可填文字或符号"
+        : @"多个前缀用英文逗号 , 分割，留空表示不显示前缀";
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                                                                   message:@"留空表示不显示前缀，可填文字或符号"
+                                                                   message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     __block UITextField *inputField = nil;
     __block UIViewController *blockVC = vc;
     [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
         textField.text = current;
+        textField.placeholder = placeholder;
         textField.clearButtonMode = UITextFieldViewModeWhileEditing;
         inputField = textField;
     }];
@@ -2788,13 +2856,22 @@ static void TEPrefsSetSpecifierLabel(id spec, NSString *label) {
     TEPrefsSetSpecifierProperty(spec, label, @"label");
 }
 
-// 与面单排版一致的“当前位置 / 字号 [-] [+] / 加粗 [-] [+]”调节面板。
+static NSString *TEPrefsPositionTitleForKind(TEStatusOverlayKind kind) {
+    switch (kind) {
+        case TEStatusOverlayKindNetwork: return @"网速显示位置";
+        case TEStatusOverlayKindBattery: return @"电池显示位置";
+        case TEStatusOverlayKindCharge: return @"充电显示位置";
+        case TEStatusOverlayKindTime: return @"时间显示位置";
+    }
+    return @"显示位置";
+}
+
+// 网速 / 电池 / 充电 / 时间共用的精简调节面板。
 @interface TEOverlayStylePanelController : UIViewController {
     TEStatusOverlayKind _kind;
     __unsafe_unretained UIViewController *_presenter;
     UIView *_cardView;
     UILabel *_summaryLabel;
-    UILabel *_positionValueLabel;
     UILabel *_fontValueLabel;
     UILabel *_weightValueLabel;
     UILabel *_stepValueLabel;
@@ -2822,7 +2899,6 @@ static void TEPrefsSetSpecifierLabel(id spec, NSString *label) {
 - (void)dealloc {
     [_cardView release];
     [_summaryLabel release];
-    [_positionValueLabel release];
     [_fontValueLabel release];
     [_weightValueLabel release];
     [_stepValueLabel release];
@@ -2918,40 +2994,24 @@ static void TEPrefsSetSpecifierLabel(id spec, NSString *label) {
     sep1.tag = 1010;
     [_cardView addSubview:sep1];
 
-    UILabel *posTag = [self te_labelWithFont:[UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular] color:secondary];
-    posTag.text = @"位置";
+    UILabel *posTag = [self te_labelWithFont:[UIFont systemFontOfSize:16.0 weight:UIFontWeightRegular] color:primary];
+    posTag.text = TEPrefsPositionTitleForKind(_kind);
     posTag.tag = 1011;
     [_cardView addSubview:posTag];
-
-    _positionValueLabel = [[self te_labelWithFont:[UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular] color:secondary] retain];
-    _positionValueLabel.textAlignment = NSTextAlignmentRight;
-    _positionValueLabel.tag = 1012;
-    [_cardView addSubview:_positionValueLabel];
-
-    UIButton *left = [self te_arrowButtonWithTitle:@"←" tag:201];
-    UIButton *right = [self te_arrowButtonWithTitle:@"→" tag:202];
-    UIButton *up = [self te_arrowButtonWithTitle:@"↑" tag:203];
-    UIButton *down = [self te_arrowButtonWithTitle:@"↓" tag:204];
-    left.tag = 201; right.tag = 202; up.tag = 203; down.tag = 204;
-    left.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleRightMargin;
-    right.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    up.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    down.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleLeftMargin;
-    left.tag = 201; // 由 layout 统一设置 frame
-    [_cardView addSubview:left];
-    [_cardView addSubview:right];
-    [_cardView addSubview:up];
-    [_cardView addSubview:down];
 
     UIView *sep2 = [[[UIView alloc] initWithFrame:CGRectZero] autorelease];
     sep2.backgroundColor = [UIColor separatorColor];
     sep2.tag = 1020;
     [_cardView addSubview:sep2];
 
-    UILabel *stepTag = [self te_labelWithFont:[UIFont systemFontOfSize:16.0 weight:UIFontWeightRegular] color:primary];
-    stepTag.text = @"位移步长";
-    stepTag.tag = 1021;
-    [_cardView addSubview:stepTag];
+    UIButton *left = [self te_arrowButtonWithTitle:@"←" tag:201];
+    UIButton *right = [self te_arrowButtonWithTitle:@"→" tag:202];
+    UIButton *up = [self te_arrowButtonWithTitle:@"↑" tag:203];
+    UIButton *down = [self te_arrowButtonWithTitle:@"↓" tag:204];
+    [_cardView addSubview:left];
+    [_cardView addSubview:right];
+    [_cardView addSubview:up];
+    [_cardView addSubview:down];
 
     _stepValueLabel = [[self te_labelWithFont:[UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular] color:secondary] retain];
     _stepValueLabel.textAlignment = NSTextAlignmentRight;
@@ -2963,18 +3023,8 @@ static void TEPrefsSetSpecifierLabel(id spec, NSString *label) {
     stepPill.tag = 1030;
     [_cardView addSubview:stepPill];
 
-    UIView *sep3 = [[[UIView alloc] initWithFrame:CGRectZero] autorelease];
-    sep3.backgroundColor = [UIColor separatorColor];
-    sep3.tag = 1040;
-    [_cardView addSubview:sep3];
-
-    UILabel *fontTag = [self te_labelWithFont:[UIFont systemFontOfSize:16.0 weight:UIFontWeightRegular] color:primary];
-    fontTag.text = @"字号";
-    fontTag.tag = 1041;
-    [_cardView addSubview:fontTag];
-
     _fontValueLabel = [[self te_labelWithFont:[UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular] color:secondary] retain];
-    _fontValueLabel.textAlignment = NSTextAlignmentRight;
+    _fontValueLabel.textAlignment = NSTextAlignmentLeft;
     _fontValueLabel.tag = 1042;
     [_cardView addSubview:_fontValueLabel];
 
@@ -2983,18 +3033,8 @@ static void TEPrefsSetSpecifierLabel(id spec, NSString *label) {
     fontPill.tag = 1050;
     [_cardView addSubview:fontPill];
 
-    UIView *sep4 = [[[UIView alloc] initWithFrame:CGRectZero] autorelease];
-    sep4.backgroundColor = [UIColor separatorColor];
-    sep4.tag = 1060;
-    [_cardView addSubview:sep4];
-
-    UILabel *weightTag = [self te_labelWithFont:[UIFont systemFontOfSize:16.0 weight:UIFontWeightRegular] color:primary];
-    weightTag.text = @"加粗";
-    weightTag.tag = 1061;
-    [_cardView addSubview:weightTag];
-
     _weightValueLabel = [[self te_labelWithFont:[UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular] color:secondary] retain];
-    _weightValueLabel.textAlignment = NSTextAlignmentRight;
+    _weightValueLabel.textAlignment = NSTextAlignmentLeft;
     _weightValueLabel.tag = 1062;
     [_cardView addSubview:_weightValueLabel];
 
@@ -3033,11 +3073,14 @@ static void TEPrefsSetSpecifierLabel(id spec, NSString *label) {
     sep1.frame = CGRectMake(left, 58.0, cw - left - 14.0, 0.5);
 
     UIView *posTag = [_cardView viewWithTag:1011];
-    posTag.frame = CGRectMake(left, 65.0, 60.0, 24.0);
-    _positionValueLabel.frame = CGRectMake(cw * 0.35, 65.0, right - cw * 0.35, 24.0);
+    posTag.frame = CGRectMake(left, 66.0, 150.0, 40.0);
+    UIView *stepPill = [_cardView viewWithTag:1030];
+    stepPill.frame = CGRectMake(right - 86.0, 68.0, 86.0, 36.0);
+    _stepValueLabel.frame = CGRectMake(stepPill.frame.origin.x - 6.0 - 62.0, 66.0, 62.0, 40.0);
 
-    CGFloat bw = floor((cw - left - 14.0 - 3.0 * 8.0) / 4.0);
-    CGFloat by = 95.0, bh = 48.0;
+    CGFloat contentW = cw - left - 14.0;
+    CGFloat bw = floor((contentW - 3.0 * 8.0) / 4.0);
+    CGFloat by = 112.0, bh = 46.0;
     NSInteger arrowTags[4] = {201, 202, 203, 204};
     for (int i = 0; i < 4; i++) {
         UIView *b = [_cardView viewWithTag:arrowTags[i]];
@@ -3045,33 +3088,20 @@ static void TEPrefsSetSpecifierLabel(id spec, NSString *label) {
     }
 
     UIView *sep2 = [_cardView viewWithTag:1020];
-    sep2.frame = CGRectMake(left, 152.0, cw - left - 14.0, 0.5);
+    sep2.frame = CGRectMake(left, 168.0, contentW, 0.5);
 
-    UIView *stepTag = [_cardView viewWithTag:1021];
-    stepTag.frame = CGRectMake(left, 160.0, 100.0, 44.0);
-    UIView *stepPill = [_cardView viewWithTag:1030];
-    stepPill.frame = CGRectMake(right - 98.0, 164.0, 98.0, 36.0);
-    _stepValueLabel.frame = CGRectMake(stepPill.frame.origin.x - 78.0, 160.0, 68.0, 44.0);
-
-    UIView *sep3 = [_cardView viewWithTag:1040];
-    sep3.frame = CGRectMake(left, 205.0, cw - left - 14.0, 0.5);
-
-    UIView *fontTag = [_cardView viewWithTag:1041];
-    fontTag.frame = CGRectMake(left, 214.0, 70.0, 44.0);
+    CGFloat valueW = 64.0, pillW = 86.0, pairGap = 4.0, groupGap = 24.0;
+    CGFloat totalGroupsW = valueW + pairGap + pillW + groupGap + valueW + pairGap + pillW;
+    CGFloat groupX = left + floor(MAX(0.0, (contentW - totalGroupsW) * 0.5));
+    _fontValueLabel.frame = CGRectMake(groupX, 178.0, valueW, 36.0);
     UIView *fontPill = [_cardView viewWithTag:1050];
-    fontPill.frame = CGRectMake(right - 98.0, 218.0, 98.0, 36.0);
-    _fontValueLabel.frame = CGRectMake(fontPill.frame.origin.x - 88.0, 214.0, 78.0, 44.0);
-
-    UIView *sep4 = [_cardView viewWithTag:1060];
-    sep4.frame = CGRectMake(left, 260.0, cw - left - 14.0, 0.5);
-
-    UIView *weightTag = [_cardView viewWithTag:1061];
-    weightTag.frame = CGRectMake(left, 269.0, 70.0, 44.0);
+    fontPill.frame = CGRectMake(groupX + valueW + pairGap, 180.0, pillW, 36.0);
+    CGFloat weightX = groupX + valueW + pairGap + pillW + groupGap;
+    _weightValueLabel.frame = CGRectMake(weightX, 178.0, valueW, 36.0);
     UIView *weightPill = [_cardView viewWithTag:1070];
-    weightPill.frame = CGRectMake(right - 98.0, 273.0, 98.0, 36.0);
-    _weightValueLabel.frame = CGRectMake(weightPill.frame.origin.x - 132.0, 269.0, 122.0, 44.0);
+    weightPill.frame = CGRectMake(weightX + valueW + pairGap, 180.0, pillW, 36.0);
 
-    // 两个 pill 内部布局
+    // 三个 pill 内部布局
     NSInteger pillTags[3] = {1030, 1050, 1070};
     for (int i = 0; i < 3; i++) {
         UIView *pill = [_cardView viewWithTag:pillTags[i]];
@@ -3090,8 +3120,8 @@ static void TEPrefsSetSpecifierLabel(id spec, NSString *label) {
     }
 
     UIView *done = [_cardView viewWithTag:1080];
-    done.frame = CGRectMake(left, MIN(322.0, MAX(250.0, _cardView.bounds.size.height - 48.0)),
-                            cw - left * 2.0, 44.0);
+    done.frame = CGRectMake(left, MIN(236.0, MAX(190.0, _cardView.bounds.size.height - 48.0)),
+                            contentW, 44.0);
 }
 
 - (void)te_setStepperButton:(UIButton *)button enabled:(BOOL)enabled {
@@ -3112,10 +3142,9 @@ static void TEPrefsSetSpecifierLabel(id spec, NSString *label) {
 
     _summaryLabel.text = [NSString stringWithFormat:@"位置 X=%.0f · Y=%.0f ｜ 粗细 %d/15（%@） ｜ 字号 %.0f pt",
                           pos.x, pos.y, weight, TEWeightNameForLevel(weight), fontSize];
-    _positionValueLabel.text = [NSString stringWithFormat:@"X %.0f · Y %.0f", pos.x, pos.y];
-    _stepValueLabel.text = [NSString stringWithFormat:@"%.0f pt", step];
-    _fontValueLabel.text = [NSString stringWithFormat:@"%.1f pt", fontSize];
-    _weightValueLabel.text = [NSString stringWithFormat:@"%d / 15 %@", weight, TEWeightNameForLevel(weight)];
+    _stepValueLabel.text = [NSString stringWithFormat:@"%.0fpt位移", step];
+    _fontValueLabel.text = [NSString stringWithFormat:@"%.0fpt字号", fontSize];
+    _weightValueLabel.text = [NSString stringWithFormat:@"%d加粗", weight];
 
     [self te_setStepperButton:_stepMinusButton enabled:step > kTEPositionStepMin];
     [self te_setStepperButton:_stepPlusButton enabled:step < kTEPositionStepMax];
@@ -3223,20 +3252,17 @@ static void TEPrefsOverlayButtonAction(id self, SEL _cmd) {
     else if ([name isEqualToString:@"te_timePosRight"]) TEPrefsChangePosition(TEStatusOverlayKindTime, TEOverlayPositionStepPref(), 0);
     else if ([name isEqualToString:@"te_timePosUp"]) TEPrefsChangePosition(TEStatusOverlayKindTime, 0, -TEOverlayPositionStepPref());
     else if ([name isEqualToString:@"te_timePosDown"]) TEPrefsChangePosition(TEStatusOverlayKindTime, 0, TEOverlayPositionStepPref());
-    else if ([name isEqualToString:@"te_netUpPrefixEdit"]) {
-        TEPrefsPresentPrefixEditor(controller, kNetUpPrefixKey, @"修改上行前缀");
+    else if ([name isEqualToString:@"te_netPrefixEdit"]) {
+        TEPrefsPresentPrefixEditor(controller, kNetPrefixKey, @"修改网速前缀标识",
+                                   @"↑,↓");
         return;
-    } else if ([name isEqualToString:@"te_netDownPrefixEdit"]) {
-        TEPrefsPresentPrefixEditor(controller, kNetDownPrefixKey, @"修改下载前缀");
-        return;
-    } else if ([name isEqualToString:@"te_battTempPrefixEdit"]) {
-        TEPrefsPresentPrefixEditor(controller, kBatteryTempPrefixKey, @"修改温度前缀");
-        return;
-    } else if ([name isEqualToString:@"te_battCurrentPrefixEdit"]) {
-        TEPrefsPresentPrefixEditor(controller, kBatteryCurrentPrefixKey, @"修改电流前缀");
+    } else if ([name isEqualToString:@"te_battPrefixEdit"]) {
+        TEPrefsPresentPrefixEditor(controller, kBatteryPrefixKey, @"修改电池前缀标识",
+                                   @"温度,电流");
         return;
     } else if ([name isEqualToString:@"te_chargePrefixEdit"]) {
-        TEPrefsPresentPrefixEditor(controller, kChargePowerPrefixKey, @"修改充电前缀");
+        TEPrefsPresentPrefixEditor(controller, kChargePowerPrefixKey, @"修改充电前缀标识",
+                                   @"充电");
         return;
     } else if ([name isEqualToString:@"te_netStyleEdit"]) {
         TEPrefsPresentStylePanel(controller, TEStatusOverlayKindNetwork);
@@ -3273,10 +3299,10 @@ static void TEInstallOverlayPrefActions(Class psListCls) {
     static const char *actionNames[] = {
         "te_netFontMinus", "te_netFontPlus", "te_netWeightMinus", "te_netWeightPlus",
         "te_netPosLeft", "te_netPosRight", "te_netPosUp", "te_netPosDown",
-        "te_netUpPrefixEdit", "te_netDownPrefixEdit", "te_netStyleEdit",
+        "te_netPrefixEdit", "te_netStyleEdit",
         "te_battFontMinus", "te_battFontPlus", "te_battWeightMinus", "te_battWeightPlus",
         "te_battPosLeft", "te_battPosRight", "te_battPosUp", "te_battPosDown",
-        "te_battTempPrefixEdit", "te_battCurrentPrefixEdit", "te_battStyleEdit",
+        "te_battPrefixEdit", "te_battStyleEdit",
         "te_chargeFontMinus", "te_chargeFontPlus", "te_chargeWeightMinus", "te_chargeWeightPlus",
         "te_chargePosLeft", "te_chargePosRight", "te_chargePosUp", "te_chargePosDown",
         "te_chargePrefixEdit", "te_chargeStyleEdit",
@@ -3333,6 +3359,7 @@ static BOOL TEPrefsLabelIsOverlayGroup(NSString *label, TEStatusOverlayKind *out
 
 static void TEPrefsRefreshOverlaySettingsUI(id controller) {
     if (!controller || ![controller isKindOfClass:[UIViewController class]]) return;
+    TEMigratePrefixKeysIfNeeded();
     SEL specsSel = NSSelectorFromString(@"specifiers");
     if (![controller respondsToSelector:specsSel]) return;
     id specsObj = ((id (*)(id, SEL))objc_msgSend)(controller, specsSel);
@@ -3374,31 +3401,29 @@ static void TEPrefsRefreshOverlaySettingsUI(id controller) {
                 continue;
             }
             if (action.length == 0) {
-                if ([label hasPrefix:@"上行前缀："]) action = @"te_netUpPrefixEdit";
-                else if ([label hasPrefix:@"下载前缀："]) action = @"te_netDownPrefixEdit";
-                else if ([label hasPrefix:@"温度前缀："]) action = @"te_battTempPrefixEdit";
-                else if ([label hasPrefix:@"电流前缀："]) action = @"te_battCurrentPrefixEdit";
-                else if ([label hasPrefix:@"充电前缀："]) action = @"te_chargePrefixEdit";
+                if ([label hasPrefix:@"网速前缀标识："]) action = @"te_netPrefixEdit";
+                else if ([label hasPrefix:@"电池前缀标识："]) action = @"te_battPrefixEdit";
+                else if ([label hasPrefix:@"充电前缀标识："]) action = @"te_chargePrefixEdit";
             }
         }
 
         if (action.length > 0) {
             NSString *newLabel = nil;
-            if ([action isEqualToString:@"te_netUpPrefixEdit"]) {
-                newLabel = [NSString stringWithFormat:@"上行前缀：%@（点此修改）",
-                            TEPrefsDisplayPrefix(TEPrefString(kNetUpPrefixKey, @"↑ "))];
-            } else if ([action isEqualToString:@"te_netDownPrefixEdit"]) {
-                newLabel = [NSString stringWithFormat:@"下载前缀：%@（点此修改）",
-                            TEPrefsDisplayPrefix(TEPrefString(kNetDownPrefixKey, @"↓ "))];
-            } else if ([action isEqualToString:@"te_battTempPrefixEdit"]) {
-                newLabel = [NSString stringWithFormat:@"温度前缀：%@（点此修改）",
-                            TEPrefsDisplayPrefix(TEPrefString(kBatteryTempPrefixKey, @"温度 "))];
-            } else if ([action isEqualToString:@"te_battCurrentPrefixEdit"]) {
-                newLabel = [NSString stringWithFormat:@"电流前缀：%@（点此修改）",
-                            TEPrefsDisplayPrefix(TEPrefString(kBatteryCurrentPrefixKey, @"电流 "))];
+            if ([action isEqualToString:@"te_netPrefixEdit"]) {
+                NSString *raw = TEPrefixTrim(TEPrefString(kNetPrefixKey, @"↑,↓"));
+                newLabel = raw.length > 0
+                    ? [NSString stringWithFormat:@"网速前缀标识：%@", raw]
+                    : @"网速前缀标识：以英文逗号 , 分割上下行前缀（留空时显示此说明，如 ↑,↓）";
+            } else if ([action isEqualToString:@"te_battPrefixEdit"]) {
+                NSString *raw = TEPrefixTrim(TEPrefString(kBatteryPrefixKey, @"温度,电流"));
+                newLabel = raw.length > 0
+                    ? [NSString stringWithFormat:@"电池前缀标识：%@", raw]
+                    : @"电池前缀标识：以英文逗号 , 分割温度/电流前缀（留空时显示此说明，如 温度,电流）";
             } else if ([action isEqualToString:@"te_chargePrefixEdit"]) {
-                newLabel = [NSString stringWithFormat:@"充电前缀：%@（点此修改）",
-                            TEPrefsDisplayPrefix(TEPrefString(kChargePowerPrefixKey, @"充电 "))];
+                NSString *raw = TEPrefixTrim(TEPrefString(kChargePowerPrefixKey, @"充电"));
+                newLabel = raw.length > 0
+                    ? [NSString stringWithFormat:@"充电前缀标识：%@", raw]
+                    : @"充电前缀标识：自定义充电时显示的前缀（留空时显示此说明）";
             } else if ([action isEqualToString:@"te_netStyleEdit"] ||
                        [action isEqualToString:@"te_battStyleEdit"] ||
                        [action isEqualToString:@"te_chargeStyleEdit"] ||
@@ -3426,6 +3451,7 @@ static UIView *gTETimeOverlayContainer = nil;
 static UILabel *gTETimeBigLabel = nil;
 static UILabel *gTETimeWeekLabel = nil;
 static UILabel *gTETimeDateLabel = nil;
+static UILabel *gTETimeLunarLabel = nil;
 
 static BOOL gTENetFeatureEnabled = YES;
 static BOOL gTEBatteryFeatureEnabled = YES;
@@ -4034,8 +4060,8 @@ static NSString *TEFormatByteRate(double bytesPerSec) {
 }
 
 static NSString *TENetworkOverlayText(void) {
-    NSString *upPrefix = TEPrefString(kNetUpPrefixKey, @"↑ ");
-    NSString *downPrefix = TEPrefString(kNetDownPrefixKey, @"↓ ");
+    NSString *upPrefix = TEPrefixPartForKey(kNetPrefixKey, @"↑,↓", 0);
+    NSString *downPrefix = TEPrefixPartForKey(kNetPrefixKey, @"↑,↓", 1);
     NSString *upLine = [NSString stringWithFormat:@"%@%@", upPrefix ?: @"", TEFormatByteRate(gTENetUpBytesPerSec)];
     NSString *downLine = [NSString stringWithFormat:@"%@%@", downPrefix ?: @"", TEFormatByteRate(gTENetDownBytesPerSec)];
     BOOL swap = TEPrefBool(kNetSpeedSwapKey, NO);
@@ -4144,9 +4170,9 @@ static NSString *TEFormatCurrent(double mA) {
 }
 
 static NSString *TEBatteryOverlayText(TEBatteryMetrics m) {
-    NSString *tempPrefix = TEPrefString(kBatteryTempPrefixKey, @"温度 ");
-    NSString *currPrefix = TEPrefString(kBatteryCurrentPrefixKey, @"电流 ");
-    NSString *tempText = m.hasTemp ? [NSString stringWithFormat:@"%.1f°C", m.tempC] : @"--°C";
+    NSString *tempPrefix = TEPrefixPartForKey(kBatteryPrefixKey, @"温度,电流", 0);
+    NSString *currPrefix = TEPrefixPartForKey(kBatteryPrefixKey, @"温度,电流", 1);
+    NSString *tempText = m.hasTemp ? [NSString stringWithFormat:@"%.1f°", m.tempC] : @"--°";
     NSString *currText = m.hasCurrent ? TEFormatCurrent(m.currentMA) : @"--mA";
     NSString *line1 = [NSString stringWithFormat:@"%@%@", tempPrefix ?: @"", tempText];
     NSString *line2 = [NSString stringWithFormat:@"%@%@", currPrefix ?: @"", currText];
@@ -4161,7 +4187,7 @@ static NSString *TEBatteryOverlayText(TEBatteryMetrics m) {
 }
 
 static NSString *TEChargeOverlayText(TEBatteryMetrics m) {
-    NSString *prefix = TEPrefString(kChargePowerPrefixKey, @"充电 ");
+    NSString *prefix = TESinglePrefixForKey(kChargePowerPrefixKey, @"充电");
     double watts = 0.0;
     BOOL hasPower = NO;
     if (m.hasVoltage && m.hasCurrent) {
@@ -4464,6 +4490,16 @@ static UIView *TEFindStatusBarModernRecursive(UIView *v, int depth) {
     return nil;
 }
 
+static BOOL TEViewTreeActuallyVisible(UIView *view) {
+    if (!view) return NO;
+    UIWindow *win = view.window;
+    if (!win || win.hidden || win.alpha <= 0.01) return NO;
+    for (UIView *v = view; v; v = v.superview) {
+        if (v.hidden || v.alpha <= 0.01) return NO;
+    }
+    return YES;
+}
+
 static UIView *TEResolveStatusBarHostView(void) {
     UIView *statusBarWindowModern = nil;
     UIView *sceneLayoutModern = nil;
@@ -4483,10 +4519,10 @@ static UIView *TEResolveStatusBarHostView(void) {
             sceneLayoutModern = modern;
         }
     }
-    // 桌面 / SpringBoard 前台使用 UIStatusBarWindow 的 Modern；
-    // App 前台时 UIStatusBarWindow 的 Modern alpha 变 0，真正可见的状态栏在场景布局窗口里的 Modern。
-    if (statusBarWindowModern) return statusBarWindowModern;
-    if (sceneLayoutModern) return sceneLayoutModern;
+    // 桌面 / SpringBoard 前台优先使用真正可见的 UIStatusBarWindow Modern；
+    // App 前台时该 Modern alpha 变 0，SceneLayout 若不可见则退回独立悬浮窗，避免整体消失。
+    if (statusBarWindowModern && TEViewTreeActuallyVisible(statusBarWindowModern)) return statusBarWindowModern;
+    if (sceneLayoutModern && TEViewTreeActuallyVisible(sceneLayoutModern)) return sceneLayoutModern;
     return nil;
 }
 
@@ -4578,15 +4614,19 @@ static void TEEnsureFloatingOverlayWindow(void) {
     gTETimeBigLabel = TENewFloatingOverlayLabel();
     gTETimeWeekLabel = TENewFloatingOverlayLabel();
     gTETimeDateLabel = TENewFloatingOverlayLabel();
+    gTETimeLunarLabel = TENewFloatingOverlayLabel();
     gTETimeBigLabel.hidden = NO;
     gTETimeWeekLabel.hidden = NO;
     gTETimeDateLabel.hidden = NO;
+    gTETimeLunarLabel.hidden = NO;
     gTETimeBigLabel.numberOfLines = 1;
     gTETimeWeekLabel.numberOfLines = 1;
     gTETimeDateLabel.numberOfLines = 1;
+    gTETimeLunarLabel.numberOfLines = 1;
     [gTETimeOverlayContainer addSubview:gTETimeBigLabel];
     [gTETimeOverlayContainer addSubview:gTETimeWeekLabel];
     [gTETimeOverlayContainer addSubview:gTETimeDateLabel];
+    [gTETimeOverlayContainer addSubview:gTETimeLunarLabel];
     [gTEOverlayContentView addSubview:gTETimeOverlayContainer];
 
     [vc.view addSubview:gTEOverlayContentView];
@@ -4658,7 +4698,8 @@ static NSString *TELunarDayName(NSInteger d) {
     return names[(NSUInteger)d];
 }
 
-static void TECustomTimeStrings(NSString **outTime, NSString **outWeek, NSString **outDate) {
+static void TECustomTimeStrings(NSString **outTime, NSString **outWeek,
+                                NSString **outDate, NSString **outLunar) {
     static NSDateFormatter *timeFmt = nil;
     static NSDateFormatter *dateFmt = nil;
     static NSCalendar *lunarCal = nil;
@@ -4682,10 +4723,10 @@ static void TECustomTimeStrings(NSString **outTime, NSString **outWeek, NSString
     if (outTime) *outTime = [timeFmt stringFromDate:now];
     NSInteger weekday = [gregCal component:NSCalendarUnitWeekday fromDate:now];
     if (outWeek) *outWeek = (weekday >= 1 && weekday <= 7) ? weekNames[(NSUInteger)(weekday - 1)] : @"";
-    if (outDate) {
+    if (outDate) *outDate = [dateFmt stringFromDate:now];
+    if (outLunar) {
         NSDateComponents *lc = [lunarCal components:(NSCalendarUnitMonth | NSCalendarUnitDay) fromDate:now];
-        NSString *lunar = [NSString stringWithFormat:@"%@%@", TELunarMonthName(lc.month), TELunarDayName(lc.day)];
-        *outDate = [NSString stringWithFormat:@"%@ %@", [dateFmt stringFromDate:now], lunar];
+        *outLunar = [NSString stringWithFormat:@"%@%@", TELunarMonthName(lc.month), TELunarDayName(lc.day)];
     }
 }
 
@@ -4697,8 +4738,8 @@ static void TERenderTimeLabels(CGPoint origin, UIColor *color, UIColor *shadow, 
     UIFont *bigFont = [UIFont monospacedDigitSystemFontOfSize:bigSize weight:TEWeightValueForLevel(weightLevel)];
     UIFont *smallFont = [UIFont systemFontOfSize:smallSize weight:TEWeightValueForLevel(weightLevel)];
 
-    NSString *timeStr = nil, *weekStr = nil, *dateStr = nil;
-    TECustomTimeStrings(&timeStr, &weekStr, &dateStr);
+    NSString *timeStr = nil, *weekStr = nil, *dateStr = nil, *lunarStr = nil;
+    TECustomTimeStrings(&timeStr, &weekStr, &dateStr, &lunarStr);
 
     gTETimeBigLabel.font = bigFont;
     gTETimeBigLabel.text = timeStr ?: @"";
@@ -4706,30 +4747,44 @@ static void TERenderTimeLabels(CGPoint origin, UIColor *color, UIColor *shadow, 
     gTETimeWeekLabel.text = weekStr ?: @"";
     gTETimeDateLabel.font = smallFont;
     gTETimeDateLabel.text = dateStr ?: @"";
+    gTETimeLunarLabel.font = smallFont;
+    gTETimeLunarLabel.text = lunarStr ?: @"";
 
     CGSize bigSz = [gTETimeBigLabel sizeThatFits:CGSizeMake(1000.0, 1000.0)];
     CGSize weekSz = [gTETimeWeekLabel sizeThatFits:CGSizeMake(1000.0, 1000.0)];
     CGSize dateSz = [gTETimeDateLabel sizeThatFits:CGSizeMake(1000.0, 1000.0)];
+    CGSize lunarSz = [gTETimeLunarLabel sizeThatFits:CGSizeMake(1000.0, 1000.0)];
     CGFloat bigW = ceil(bigSz.width);
     CGFloat bigH = ceil(bigSz.height);
     CGFloat weekW = ceil(weekSz.width);
-    CGFloat weekH = ceil(weekSz.height);
     CGFloat dateW = ceil(dateSz.width);
     CGFloat dateH = ceil(dateSz.height);
+    CGFloat lunarW = ceil(lunarSz.width);
 
-    CGFloat totalW = MAX(bigW + 2.0 + weekW, dateW);
+    // 左下新历首字对齐左上时间首字；右下农历末字对齐右上“周N”的右边缘。
+    const CGFloat leftPad = 2.0;
+    const CGFloat colGap = 10.0;
+    CGFloat leftColW = MAX(bigW, dateW + leftPad);
+    CGFloat rightColW = MAX(weekW, lunarW);
+    CGFloat totalW = leftColW + colGap + rightColW;
     CGFloat totalH = bigH + dateH - 2.0;
     CGRect wrect = TEClampedOverlayFrame(origin, CGSizeMake(MAX(12.0, totalW + 12.0), MAX(10.0, totalH + 4.0)));
     CGRect crect = CGRectMake(wrect.origin.x + 6.0, wrect.origin.y + 2.0, totalW, totalH);
     if (!CGRectEqualToRect(gTETimeOverlayContainer.frame, crect)) gTETimeOverlayContainer.frame = crect;
 
+    gTETimeBigLabel.textAlignment = NSTextAlignmentLeft;
+    gTETimeDateLabel.textAlignment = NSTextAlignmentLeft;
+    gTETimeWeekLabel.textAlignment = NSTextAlignmentRight;
+    gTETimeLunarLabel.textAlignment = NSTextAlignmentRight;
     gTETimeBigLabel.frame = CGRectMake(0.0, 0.0, bigW, bigH);
-    gTETimeWeekLabel.frame = CGRectMake(bigW + 2.0, bigH - weekH - 2.0, weekW, weekH);
-    gTETimeDateLabel.frame = CGRectMake(0.0, bigH - 2.0, dateW, dateH);
+    gTETimeWeekLabel.frame = CGRectMake(leftColW + colGap, bigH - ceil(weekSz.height) - 2.0, rightColW, ceil(weekSz.height));
+    gTETimeDateLabel.frame = CGRectMake(leftPad, bigH - 2.0, dateW, dateH);
+    gTETimeLunarLabel.frame = CGRectMake(leftColW + colGap, bigH - 2.0, rightColW, dateH);
 
     TEApplyOverlayLabelStyle(gTETimeBigLabel, color, shadow, offset);
     TEApplyOverlayLabelStyle(gTETimeWeekLabel, color, shadow, offset);
     TEApplyOverlayLabelStyle(gTETimeDateLabel, color, shadow, offset);
+    TEApplyOverlayLabelStyle(gTETimeLunarLabel, color, shadow, offset);
 }
 
 static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics) {
@@ -4796,7 +4851,8 @@ static void TERefreshOverlayVisibilityAndStyle(void) {
                              gTEChargeOverlayLabel && gTEChargeOverlayLabel ? gTEChargeOverlayLabel : (UILabel *)[NSNull null],
                              gTETimeBigLabel && gTETimeBigLabel ? gTETimeBigLabel : (UILabel *)[NSNull null],
                              gTETimeWeekLabel && gTETimeWeekLabel ? gTETimeWeekLabel : (UILabel *)[NSNull null],
-                             gTETimeDateLabel && gTETimeDateLabel ? gTETimeDateLabel : (UILabel *)[NSNull null]]) {
+                             gTETimeDateLabel && gTETimeDateLabel ? gTETimeDateLabel : (UILabel *)[NSNull null],
+                             gTETimeLunarLabel && gTETimeLunarLabel ? gTETimeLunarLabel : (UILabel *)[NSNull null]]) {
         if ([label isKindOfClass:[UILabel class]]) TEApplyOverlayLabelStyle(label, color, shadow, offset);
     }
 
@@ -4905,35 +4961,9 @@ static void TEInstallStatusOverlayHooks(void) {
     // 时间显隐与颜色由 20Hz 状态检查 / 1Hz tick 同步，不 hook 系统状态栏视图
 }
 
-static void TEDebugHostDump(void) {
-    UIView *content = gTEOverlayContentView;
-    UIView *sup = content.superview;
-    UIWindow *cw = content.window;
-    NSLog(@"[TEDBG4] content=%p hidden=%d sup=%@ supWin=%@ cw=%@ frame=%@ host=%@ hostWin=%@",
-          content, content ? (int)content.hidden : -1,
-          sup ? NSStringFromClass([sup class]) : @"nil",
-          sup.window ? NSStringFromClass([sup.window class]) : @"nil",
-          cw ? NSStringFromClass([cw class]) : @"nil",
-          content ? NSStringFromCGRect(content.frame) : @"nil",
-          gTEStatusBarHostView ? NSStringFromClass([gTEStatusBarHostView class]) : @"nil",
-          gTEStatusBarHostView.window ? NSStringFromClass([gTEStatusBarHostView.window class]) : @"nil");
-    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
-        if (![w isKindOfClass:[UIWindow class]]) continue;
-        NSString *wcls = NSStringFromClass([w class]) ?: @"";
-        if ([wcls rangeOfString:@"StatusBar"].location == NSNotFound &&
-            [wcls rangeOfString:@"SceneLayout"].location == NSNotFound &&
-            ![wcls isEqualToString:@"UIWindow"]) continue;
-        UIView *m = TEFindStatusBarModernRecursive(w, 0);
-        NSLog(@"[TEDBG4] win=%@ hid=%d a=%.2f modern=%@", wcls, (int)w.hidden, w.alpha,
-              m ? NSStringFromClass([m class]) : @"nil");
-        if (m) NSLog(@"[TEDBG4]   modern hid=%d a=%.2f frame=%@ clips=%d", (int)m.hidden, m.alpha, NSStringFromCGRect(m.frame), (int)m.clipsToBounds);
-    }
-}
-
 static void TEStartStatusOverlayServices(void) {
     if (gTEOverlayServicesStarted) return;
     gTEOverlayServicesStarted = YES;
-    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) { (void)t; TEDebugHostDump(); }];
 
     static int sPrefsChangedToken = 0;
     notify_register_dispatch("com.chinapost.toneenhance.prefsChanged", &sPrefsChangedToken,
