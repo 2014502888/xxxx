@@ -3123,11 +3123,12 @@ static BOOL TEStatusBarTimeViewLooksValid(UIView *v) {
 static int gTEDiagSBStateCount = 0;
 
 static void TEDiagDumpSBState(void) {
-    if (gTEDiagSBStateCount >= 3) return;
     gTEDiagSBStateCount++;
+    int diagTick = gTEDiagSBStateCount;
+    if (diagTick != 12 && diagTick != 30 && diagTick != 60) return;
     NSMutableString *s = [NSMutableString string];
     UIApplication *app = [UIApplication sharedApplication];
-    [s appendFormat:@"tick=%d connectedScenes=%lu\n", gTEDiagSBStateCount, (unsigned long)app.connectedScenes.count];
+    [s appendFormat:@"tick=%d connectedScenes=%lu\n", diagTick, (unsigned long)app.connectedScenes.count];
     for (UIScene *sc in app.connectedScenes) {
         [s appendFormat:@"scene=%@ state=%ld\n", NSStringFromClass([sc class]), (long)sc.activationState];
     }
