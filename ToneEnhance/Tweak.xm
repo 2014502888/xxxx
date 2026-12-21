@@ -5585,7 +5585,7 @@ static void TEDiagLog(NSString *fmt, ...) {
     va_start(ap, fmt);
     NSString *s = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
-    FILE *fp = fopen("/tmp/te_diag.log", "a");
+    FILE *fp = fopen("/var/mobile/Library/Caches/te_diag.log", "a");
     if (fp) {
         fprintf(fp, "%.3f %s\n", CFAbsoluteTimeGetCurrent(), s.UTF8String);
         fclose(fp);
@@ -5621,7 +5621,7 @@ static void TEDiagDumpStatusBarTree(NSString *tag) {
     NSArray<UIWindow *> *wins = TEAllWindowsIncludingScenes();
     TEDiagLog(@"windows=%lu", (unsigned long)wins.count);
     for (UIWindow *w in wins) {
-        if (!w) continue;
+        if (!w || w == gTEFloatingOverlayWindow) continue;
         NSString *wc = NSStringFromClass([w class]) ?: @"?";
         BOOL interesting = ([wc rangeOfString:@"StatusBar"].location != NSNotFound) ||
                            (w.windowLevel >= 900.0);
