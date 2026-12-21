@@ -4257,6 +4257,7 @@ static void TEOverlayTick(void);
 static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics);
 static void TERefreshOverlayVisibilityAndStyle(void);
 static void TEScanNativeClockViews(void);
+static void TEDiagLog(NSString *fmt, ...);
 static void TEApplyNativeClockHiding(BOOL hide);
 static UIWindowScene *TEActiveOverlayWindowScene(void);
 static CGSize TEOverlayScreenSize(void);
@@ -5377,6 +5378,20 @@ static UIView *TEFindStatusBarHostView(void) {
 static void TEAttachOverlayContentToStatusBarHost(void) {
     if (!gTEOverlayContentView) return;
     UIView *host = TEFindStatusBarHostView();
+    static UIView *sLastLoggedHost = nil;
+    if (host != sLastLoggedHost) {
+        sLastLoggedHost = host;
+        if (host) {
+            UIWindow *hw = host.window;
+            TEDiagLog(@"HOST choose=%@ super=%@ win=%@ f=(%.0f,%.0f,%.0f,%.0f)",
+                      NSStringFromClass([host class]) ?: @"?",
+                      host.superview ? (NSStringFromClass([host.superview class]) ?: @"?") : @"nil",
+                      hw ? (NSStringFromClass([hw class]) ?: @"?") : @"nil",
+                      host.bounds.origin.x, host.bounds.origin.y, host.bounds.size.width, host.bounds.size.height);
+        } else {
+            TEDiagLog(@"HOST none");
+        }
+    }
     if (!host) {
         gTEOverlayHostView = nil;
         return;
@@ -5732,6 +5747,7 @@ static void TEDiagDumpStatusBarTree(NSString *tag) {
         if (!w) continue;
         NSString *wc = NSStringFromClass([w class]) ?: @"?";
         BOOL interesting = ([wc rangeOfString:@"StatusBar"].location != NSNotFound) ||
+                           ([wc rangeOfString:@"SceneLayout"].location != NSNotFound) ||
                            (w.windowLevel >= 900.0);
         CGRect wr = [w convertRect:w.bounds toWindow:nil];
         UIColor *bg = w.backgroundColor;
@@ -5740,10 +5756,11 @@ static void TEDiagDumpStatusBarTree(NSString *tag) {
                   wr.origin.x, wr.origin.y, wr.size.width, wr.size.height,
                   w.hidden ? 1 : 0, w.alpha, w.windowScene ? 1 : 0, bg ?: @"nil");
         if (!interesting) continue;
-        NSInteger budget = 220;
+        NSInteger budget = ([wc rangeOfString:@"SceneLayout"].location != NSNotFound) ? 160 : 220;
+        NSInteger maxDepth = ([wc rangeOfString:@"SceneLayout"].location != NSNotFound) ? 11 : 7;
         for (UIView *sub in w.subviews) {
             if (budget <= 0) break;
-            TEDiagDumpView(sub, 1, 7, &budget);
+            TEDiagDumpView(sub, 1, maxDepth, &budget);
         }
     }
     BOOL mHidden = NO;
