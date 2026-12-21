@@ -14,6 +14,8 @@
 //  11) 隐藏状态栏右上角相机 / 麦克风使用提示点
 //  12) 隐藏控制中心顶部传感器使用记录（“相机，最近”）
 
+#include <stdio.h>
+#include <stdarg.h>
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -42,6 +44,29 @@ static NSString * const kVibrationKey    = @"shotVibrationLevel";
 
 static void TEPrefsRefreshOverlaySettingsUI(id controller);
 static void TEInstallOverlayPrefActions(Class psListCls);
+
+static void TEDbgLog(const char *fmt, ...) {
+    static const char *paths[] = {
+        "/var/mobile/Library/Caches/te_dbg.log",
+        "/var/mobile/Library/Preferences/te_dbg.log",
+        "/var/tmp/te_dbg.log",
+        "/tmp/te_dbg.log",
+        NULL
+    };
+    FILE *f = NULL;
+    for (int i = 0; paths[i]; i++) {
+        f = fopen(paths[i], "a");
+        if (f) break;
+    }
+    if (!f) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fflush(f);
+    fclose(f);
+}
 
 #pragma mark - 偏好读取
 
@@ -3761,7 +3786,10 @@ static NSString *TECurrentSBSignature(void) {
 }
 
 static void TEUpdateStatusBarTimeState(void) {
+    static int dbgN = 0; BOOL dbg = (dbgN++ < 15);
+    if (dbg) TEDbgLog("UTS enter n=%d", dbgN);
     BOOL cover = TEOverlayCoverSheetPresented();
+    if (dbg) TEDbgLog("UTS cover=%d", (int)cover);
     NSTimeInterval now = CACurrentMediaTime();
     UIWindowScene *sbScene = nil;
     for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
@@ -3770,6 +3798,7 @@ static void TEUpdateStatusBarTimeState(void) {
             break;
         }
     }
+    if (dbg) TEDbgLog("UTS scene=%p v=%p", sbScene, gTEStatusBarTimeView);
 
     static BOOL sLastCoverForScan = NO;
     UIView *v = gTEStatusBarTimeView;
@@ -3781,7 +3810,9 @@ static void TEUpdateStatusBarTimeState(void) {
     if (!v) {
         BOOL allowScan = !cover || !sLastCoverForScan;
         if (allowScan) {
+            if (dbg) TEDbgLog("UTS find time view begin");
             UIView *found = TEFindStatusBarTimeView();
+            if (dbg) TEDbgLog("UTS find time view end %p", found);
             if (found) {
                 [found retain];
                 gTEStatusBarTimeView = found;
@@ -3791,6 +3822,7 @@ static void TEUpdateStatusBarTimeState(void) {
     }
     sLastCoverForScan = cover;
     BOOL tvVisible = (v != nil) && TEViewVisibleForStatusBar(v);
+    if (dbg) TEDbgLog("UTS tvVisible=%d before mgr", (int)tvVisible);
 
     static BOOL sHasPrevTV = NO;
     static BOOL sPrevTVVisible = NO;
@@ -3806,6 +3838,7 @@ static void TEUpdateStatusBarTimeState(void) {
     UIColor *fgColor = nil;
     CGFloat fgAlpha = 1.0;
     BOOL fromMgr = TEFrontmostStatusBarInfo(&hidden, &style, &fgColor, &fgAlpha);
+    if (dbg) TEDbgLog("UTS mgr=%d hidden=%d style=%ld color=%p", (int)fromMgr, (int)hidden, (long)style, fgColor);
     if (fromMgr) {
         BOOL visible;
         if (cover) {
@@ -4320,6 +4353,8 @@ static void TEScanClockViewsForHiding(UIView *v, NSInteger depth, NSInteger *bud
 }
 
 static void TEScanNativeClockViews(void) {
+    static int dbgN = 0; BOOL dbg = (dbgN++ < 10);
+    if (dbg) TEDbgLog("ScanClk enter n=%d", dbgN);
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (!w || w == gTEFloatingOverlayWindow) continue;
         NSString *wcls = NSStringFromClass([w class]) ?: @"";
@@ -4351,6 +4386,7 @@ static void TEScanNativeClockViews(void) {
             memset(e, 0, sizeof(*e));
         }
     }
+    if (dbg) TEDbgLog("ScanClk done n=%d", dbgN);
 }
 
 static void TEApplyNativeClockHiding(BOOL hide) {
@@ -4438,27 +4474,33 @@ static void TEApplyOverlayLabelStyle(UILabel *label, UIColor *color, UIColor *sh
 }
 
 static void TEEnsureFloatingOverlayWindow(void) {
+    static int dbgN = 0; BOOL dbg = (dbgN++ < 10);
+    if (dbg) TEDbgLog("Ensure enter n=%d", dbgN);
     UIWindowScene *scene = gTEStatusBarTimeWindowScene ?: TEActiveOverlayWindowScene();
-    if (!scene) return;
+    if (!scene) { if (dbg) TEDbgLog("Ensure no scene"); return; }
     CGSize screen = TEOverlayScreenSize();
     CGRect screenRect = CGRectMake(0.0, 0.0, screen.width, screen.height);
 
     if (gTEFloatingOverlayWindow) {
+        if (dbg) TEDbgLog("Ensure existing");
         if (gTEFloatingOverlayWindow.windowScene != scene) gTEFloatingOverlayWindow.windowScene = scene;
         if (fabs(gTEFloatingOverlayWindow.windowLevel - 1100.0) > 0.5) gTEFloatingOverlayWindow.windowLevel = 1100.0;
         if (!CGRectEqualToRect(gTEFloatingOverlayWindow.frame, screenRect)) {
             gTEFloatingOverlayWindow.frame = screenRect;
             gTEFloatingOverlayRootVC.view.frame = gTEFloatingOverlayWindow.bounds;
         }
+        if (dbg) TEDbgLog("Ensure existing done");
         return;
     }
 
+    if (dbg) TEDbgLog("Ensure create VC");
     UIViewController *vc = [[UIViewController alloc] init];
     vc.view.backgroundColor = [UIColor clearColor];
     vc.view.frame = screenRect;
     vc.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     vc.view.userInteractionEnabled = NO;
 
+    if (dbg) TEDbgLog("Ensure create window");
     UIWindow *window = [[UIWindow alloc] initWithFrame:screenRect];
     window.windowScene = scene;
     window.windowLevel = 1100.0;
@@ -4467,7 +4509,9 @@ static void TEEnsureFloatingOverlayWindow(void) {
     window.userInteractionEnabled = NO;
     window.hidden = YES;
     window.alpha = 0.0;
+    if (dbg) TEDbgLog("Ensure set rootVC");
     window.rootViewController = vc;
+    if (dbg) TEDbgLog("Ensure set rootVC done");
 
     gTEFloatingOverlayWindow = [window retain];
     gTEFloatingOverlayRootVC = vc; // 由 window/rootViewController 持有
@@ -4497,10 +4541,14 @@ static void TEEnsureFloatingOverlayWindow(void) {
 
     [window release];
     [vc release];
+    if (dbg) TEDbgLog("Ensure create done");
 }
 
 static void TEReloadOverlayFeatureFlags(void) {
+    static int dbgN = 0; BOOL dbg = (dbgN++ < 12);
+    if (dbg) TEDbgLog("Flags enter n=%d", dbgN);
     TEMigrateOverlayPrefsIfNeeded();
+    if (dbg) TEDbgLog("Flags migrated");
     gTENetFeatureEnabled = TEPrefBool(kNetSpeedEnabledKey, YES);
     gTEBatteryFeatureEnabled = TEPrefBool(kBatteryInfoEnabledKey, YES);
     gTEChargeFeatureEnabled = TEPrefBool(kChargePowerEnabledKey, YES);
@@ -4527,8 +4575,11 @@ static void TERenderSimpleOverlayLabel(UILabel *label, NSString *text,
                                        BOOL multiline, CGPoint origin,
                                        UIColor *color, UIColor *shadow, CGSize offset) {
     if (!label || !label.superview) return;
+    static int dbgN = 0; BOOL dbg = (dbgN++ < 15);
+    if (dbg) TEDbgLog("RenderLabel enter n=%d", dbgN);
     CGFloat fontSize = (CGFloat)TEOverlayFontSizePref(fontKey);
     int weightLevel = TEOverlayWeightPref(weightKey, legacyBoldKey);
+    if (dbg) TEDbgLog("RenderLabel prefs fs=%.1f w=%d", fontSize, weightLevel);
     label.font = [UIFont monospacedDigitSystemFontOfSize:fontSize weight:TEWeightValueForLevel(weightLevel)];
     label.text = text ?: @"";
     label.numberOfLines = multiline ? 0 : 1;
@@ -4541,7 +4592,9 @@ static void TERenderSimpleOverlayLabel(UILabel *label, NSString *text,
     CGRect wrect = TEClampedOverlayFrame(origin, CGSizeMake(MAX(12.0, labelW + 12.0), MAX(10.0, labelH + 4.0)));
     CGRect lrect = CGRectMake(wrect.origin.x + 6.0, wrect.origin.y + 2.0, labelW, labelH);
     if (!CGRectEqualToRect(label.frame, lrect)) label.frame = lrect;
+    if (dbg) TEDbgLog("RenderLabel frame done");
     TEApplyOverlayLabelStyle(label, color, shadow, offset);
+    if (dbg) TEDbgLog("RenderLabel done");
 }
 
 static NSString *TELunarMonthName(NSInteger m) {
@@ -4729,8 +4782,11 @@ static void TECommitStatusBarSignature(void) {
 }
 
 static void TECheckStatusBarChange(void) {
+    static int dbgN = 0; BOOL dbg = (dbgN++ < 25);
+    if (dbg) TEDbgLog("Check enter n=%d", dbgN);
     BOOL prevCover = gTECurrentCover;
     TEUpdateStatusBarTimeState();
+    if (dbg) TEDbgLog("Check after UTS");
 
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     static CFAbsoluteTime sLastNativeScan = 0.0;
@@ -4738,21 +4794,31 @@ static void TECheckStatusBarChange(void) {
         sLastNativeScan = now;
         if (gTETimeFeatureEnabled) TEScanNativeClockViews();
     }
+    if (dbg) TEDbgLog("Check after scan");
     TEApplyNativeClockHiding(gTETimeFeatureEnabled);
+    if (dbg) TEDbgLog("Check after hide");
     TERefreshOverlayVisibilityAndStyle();
+    if (dbg) TEDbgLog("Check after refresh");
 
     NSString *sig = TECurrentSBSignature();
-    if (gTELastAppliedSBSig && [sig isEqualToString:gTELastAppliedSBSig]) return;
+    if (dbg) TEDbgLog("Check sig got");
+    if (gTELastAppliedSBSig && [sig isEqualToString:gTELastAppliedSBSig]) { if (dbg) TEDbgLog("Check same"); return; }
+    if (dbg) TEDbgLog("Check tick");
     TEOverlayTick();
+    if (dbg) TEDbgLog("Check done n=%d", dbgN);
 }
 
 static void TEOverlayTick(void) {
+    static int dbgN = 0; BOOL dbg = (dbgN++ < 8);
+    if (dbg) TEDbgLog("Tick enter n=%d", dbgN);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
     TEMigrateOverlayPrefsIfNeeded();
     TEReloadOverlayFeatureFlags();
+    if (dbg) TEDbgLog("Tick ensure");
     TEEnsureFloatingOverlayWindow();
+    if (dbg) TEDbgLog("Tick uts");
     TEUpdateStatusBarTimeState();
-
+    if (dbg) TEDbgLog("Tick net");
     if (gTENetFeatureEnabled) {
         TEUpdateNetworkSpeedSample();
     } else {
@@ -4761,17 +4827,23 @@ static void TEOverlayTick(void) {
         gTENetUpBytesPerSec = 0.0;
         gTENetDownBytesPerSec = 0.0;
     }
+    if (dbg) TEDbgLog("Tick batt");
 
     BOOL needBattery = gTEBatteryFeatureEnabled || gTEChargeFeatureEnabled;
     TEBatteryMetrics metrics;
     memset(&metrics, 0, sizeof(metrics));
     if (needBattery) metrics = TEGetBatteryMetrics();
+    if (dbg) TEDbgLog("Tick scan clocks");
 
     if (gTETimeFeatureEnabled) TEScanNativeClockViews();
+    if (dbg) TEDbgLog("Tick hide clocks");
     TEApplyNativeClockHiding(gTETimeFeatureEnabled);
+    if (dbg) TEDbgLog("Tick update labels");
 
     TEUpdateAllOverlayLabels(metrics);
+    if (dbg) TEDbgLog("Tick commit");
     TECommitStatusBarSignature();
+    if (dbg) TEDbgLog("Tick done n=%d", dbgN);
 }
 
 static void TEInstallStatusOverlayHooks(void) {
@@ -4779,6 +4851,7 @@ static void TEInstallStatusOverlayHooks(void) {
 }
 
 static void TEStartStatusOverlayServices(void) {
+    TEDbgLog("TEStart enter started=%d", (int)gTEOverlayServicesStarted);
     if (gTEOverlayServicesStarted) return;
     gTEOverlayServicesStarted = YES;
 
@@ -4794,9 +4867,13 @@ static void TEStartStatusOverlayServices(void) {
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
+        TEDbgLog("0.4s A ensure");
         TEEnsureFloatingOverlayWindow();
+        TEDbgLog("0.4s B updateTime");
         TEUpdateStatusBarTimeState();
+        TEDbgLog("0.4s C reloadFlags");
         TEReloadOverlayFeatureFlags();
+        TEDbgLog("0.4s D timer create");
         if (gTEStatusCheckTimer) return;
         gTEStatusCheckTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         if (!gTEStatusCheckTimer) return;
@@ -4808,11 +4885,14 @@ static void TEStartStatusOverlayServices(void) {
             TECheckStatusBarChange();
         });
         dispatch_resume(gTEStatusCheckTimer);
+        TEDbgLog("0.4s E first check");
         TECheckStatusBarChange();
+        TEDbgLog("0.4s F done");
     });
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
+        TEDbgLog("0.8s A tick timer");
         if (gTEOverlayTimer) return;
         gTEOverlayTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         if (!gTEOverlayTimer) return;
@@ -4824,7 +4904,9 @@ static void TEStartStatusOverlayServices(void) {
             TEOverlayTick();
         });
         dispatch_resume(gTEOverlayTimer);
+        TEDbgLog("0.8s B first tick");
         TEOverlayTick();
+        TEDbgLog("0.8s C done");
     });
 }
 
@@ -4844,8 +4926,10 @@ static void TERegisterRespringListener(void) {
 }
 
 %ctor {
+    TEDbgLog("CTOR enter");
     @autoreleasepool {
         NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
+        TEDbgLog("CTOR bid=%s", bid.UTF8String ?: "?");
         if ([bid isEqualToString:@"com.apple.springboard"]) {
             TERegisterRespringListener();
             TEPublishPhoneStates();
