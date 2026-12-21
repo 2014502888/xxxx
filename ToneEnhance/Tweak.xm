@@ -38,9 +38,25 @@ extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
 
 static void TEDbgLog(const char *fmt, ...) {
     static int sCount = 0;
-    if (sCount >= 6000) return;
+    static int sPathIdx = -1;
+    if (sCount >= 4000) return;
     sCount++;
-    int fd = open("/var/mobile/te_dbg.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    static const char *paths[] = {
+        "/var/mobile/Library/Preferences/te_dbg.log",
+        "/var/mobile/Library/Caches/te_dbg.log",
+        "/var/tmp/te_dbg.log",
+        "/tmp/te_dbg.log",
+        "/var/mobile/te_dbg.log"
+    };
+    int fd = -1;
+    if (sPathIdx >= 0) {
+        fd = open(paths[sPathIdx], O_WRONLY | O_CREAT | O_APPEND, 0644);
+    } else {
+        for (int i = 0; i < 5; i++) {
+            fd = open(paths[i], O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (fd >= 0) { sPathIdx = i; break; }
+        }
+    }
     if (fd < 0) return;
     char b[640];
     int n = snprintf(b, sizeof(b), "[%d:%d] ", (int)getpid(), sCount);
