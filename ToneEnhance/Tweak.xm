@@ -15,6 +15,7 @@
 //  12) 隐藏控制中心顶部传感器使用记录（“相机，最近”）
 
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -33,23 +34,6 @@ extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
 
 static NSString * const kTEPrefsDomain = @"com.chinapost.toneenhance";
 
-static int gTELogCount = 0;
-static void TELog(NSString *s) {
-    if (gTELogCount > 260) return;
-    gTELogCount++;
-    NSLog(@"[TEPROBE] %@", s ?: @"");
-}
-static NSString *TEParentChain(UIView *v) {
-    NSMutableString *m = [NSMutableString string];
-    UIView *p = v;
-    int n = 0;
-    while (p && n < 7) {
-        [m appendFormat:@"%@[f=%@ a=%.2f h=%d]%@", NSStringFromClass([p class]),
-         NSStringFromCGRect(p.frame), p.alpha, p.hidden ? 1 : 0, n ? @" <- " : @""];
-        p = p.superview; n++;
-    }
-    return m;
-}
 static NSString * const kShotKey         = @"shotEnhance";
 static NSString * const kDoubleHomeKey   = @"doubleTapLockHome";
 static NSString * const kDoubleLockKey   = @"doubleTapLockScreen";
@@ -3370,29 +3354,44 @@ static void TEUpdateStatusBarTimeState(void) {
     gTECurrentCover = cover;
 }
 
-#pragma mark 状态栏内嵌悬浮标签
+#pragma mark 状态栏同步悬浮浮层（独立固定窗口 + 跟随系统状态栏）
 
-// 不再创建独立 UIWindow 用固定动画时长模拟状态栏显隐。
-// 把标签直接挂进系统 _UIStatusBarForegroundView（与系统时间 _UIStatusBarStringView 同源）：
-// 主屏/锁屏用 UIStatusBarWindow 里的状态栏实例，App 前台用 SBMainDisplaySceneLayoutWindow 里的状态栏实例。
-// 系统对状态栏做淡入淡出/隐藏/控制中心收起时，标签作为子视图自动继承同一套 UIKit 动画，完全同步。
+// 使用独立固定位置的 UIWindow（层级高于 CoverSheet/ControlCenter）显示网速/电池/充电，
+// 不再把标签挂进 _UIStatusBarForegroundView：
+// 1) 避免 App 切回桌面/进入后台时继承 SBMainSwitcherWindow 的过渡缩放与位移；
+// 2) 通过 CADisplayLink 逐帧读取系统状态栏实例（主屏/锁屏、App 前台、隐藏实例）的真实透明度，
+//    让悬浮的显隐与系统状态栏完全同步（控制中心下拉隐藏、锁屏/通知中心显示、颜色跟随时间文字）。
 
 #define kTEOverlayHostMax 8
 
 typedef struct {
     UIView *fg;
-    UILabel *netLabel;
-    UILabel *batteryLabel;
-    UILabel *chargeLabel;
 } TEStatusBarOverlayHost;
 
 static TEStatusBarOverlayHost gTEOverlayHosts[kTEOverlayHostMax];
+static UILabel *gTENetOverlayLabel = nil;
+static UILabel *gTEBatteryOverlayLabel = nil;
+static UILabel *gTEChargeOverlayLabel = nil;
+static CADisplayLink *gTEOverlayDisplayLink = nil;
+static id gTEOverlayDisplayLinkProxy = nil;
+
+static BOOL gTENetFeatureEnabled = YES;
+static BOOL gTEBatteryFeatureEnabled = YES;
+static BOOL gTEChargeFeatureEnabled = YES;
+static BOOL gTENetShowLockCached = YES;
+static BOOL gTEBatteryShowLockCached = YES;
+static BOOL gTEChargeShowLockCached = YES;
+static BOOL gTEPluggedCached = NO;
+
 static UIWindowScene *TEActiveOverlayWindowScene(void);
 static CGSize TEOverlayScreenSize(void);
 static CGRect TEClampedOverlayFrame(CGPoint origin, CGSize size);
 static void TEOverlayTick(void);
 static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics);
-static void TERefreshOverlayHostAppearance(void);
+static void TERefreshOverlayStyleAndColor(void);
+static void TEEnsureStatusBarOverlayHosts(void);
+static void TEApplyOverlayVisibilityNow(void);
+static void TEOverlayDisplayLinkTick(CADisplayLink *link);
 
 static BOOL TEColorsVisuallyEqual(UIColor *a, UIColor *b) {
     if (a == b) return YES;
@@ -3407,28 +3406,152 @@ static BOOL TEColorsVisuallyEqual(UIColor *a, UIColor *b) {
     return fabs(ar - br) < 0.02 && fabs(ag - bg) < 0.02 && fabs(ab - bb) < 0.02 && fabs(aa - ba) < 0.02;
 }
 
-static UILabel *TENewStatusBarOverlayLabel(void) {
+static UIWindow *TEExistingOverlayWindow(TEStatusOverlayKind kind) {
+    switch (kind) {
+        case TEStatusOverlayKindNetwork: return gTENetOverlayWindow;
+        case TEStatusOverlayKindBattery: return gTEBatteryOverlayWindow;
+        case TEStatusOverlayKindCharge: return gTEChargeOverlayWindow;
+    }
+    return nil;
+}
+
+
+static void TECreateOverlayIfNeeded(TEStatusOverlayKind kind, UIWindowScene *scene) {
+    UIWindow *existing = TEExistingOverlayWindow(kind);
+    if (existing) {
+        if (!existing.windowScene && scene) existing.windowScene = scene;
+        return;
+    }
+    if (!scene) return;
+
+    UIViewController *vc = [[UIViewController alloc] init];
+    vc.view.backgroundColor = [UIColor clearColor];
+    vc.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    vc.view.userInteractionEnabled = NO;
+
+    CGPoint origin = TEOverlaySavedOrigin(kind);
+    UIWindow *window = [[UIWindow alloc] initWithFrame:CGRectMake(origin.x, origin.y, 10.0, 10.0)];
+    window.windowScene = scene;
+    window.windowLevel = 1100.0; // 高于 CoverSheet(1050) 与 ControlCenter(1080)，确保锁屏/通知中心也能显示
+    window.backgroundColor = [UIColor clearColor];
+    window.opaque = NO;
+    window.userInteractionEnabled = NO;
+    window.rootViewController = vc;
+
     UILabel *label = [[UILabel alloc] initWithFrame:CGRectZero];
     label.backgroundColor = [UIColor clearColor];
+    label.textColor = [UIColor whiteColor];
     label.textAlignment = NSTextAlignmentLeft;
     label.lineBreakMode = NSLineBreakByClipping;
     label.numberOfLines = 0;
     label.userInteractionEnabled = NO;
-    label.hidden = YES;
-    return label;
+    [vc.view addSubview:label];
+    [label release];
+    [vc release];
+
+    window.hidden = YES;
+    window.alpha = 0.0;
+
+    switch (kind) {
+        case TEStatusOverlayKindNetwork:
+            gTENetOverlayWindow = window;
+            gTENetOverlayLabel = label;
+            break;
+        case TEStatusOverlayKindBattery:
+            gTEBatteryOverlayWindow = window;
+            gTEBatteryOverlayLabel = label;
+            break;
+        case TEStatusOverlayKindCharge:
+            gTEChargeOverlayWindow = window;
+            gTEChargeOverlayLabel = label;
+            break;
+    }
 }
 
-static void TEDestroyOverlayHost(TEStatusBarOverlayHost *host) {
-    if (!host) return;
-    UILabel *labels[3] = { host->netLabel, host->batteryLabel, host->chargeLabel };
-    for (int i = 0; i < 3; i++) {
-        if (labels[i]) {
-            [labels[i] removeFromSuperview];
-            [labels[i] release];
-        }
+static void TEEnsureOverlayWindowsCreated(void) {
+    UIWindowScene *scene = gTEStatusBarTimeWindowScene ?: TEActiveOverlayWindowScene();
+    if (!scene) return;
+    TECreateOverlayIfNeeded(TEStatusOverlayKindNetwork, scene);
+    TECreateOverlayIfNeeded(TEStatusOverlayKindBattery, scene);
+    TECreateOverlayIfNeeded(TEStatusOverlayKindCharge, scene);
+}
+
+static void TESyncOverlayWindowSceneAndLevel(UIWindow *window) {
+    if (!window) return;
+    UIWindowScene *scene = gTEStatusBarTimeWindowScene ?: TEActiveOverlayWindowScene();
+    if (scene && window.windowScene != scene) window.windowScene = scene;
+    CGFloat level = 1100.0;
+    if (gTEStatusBarTimeWindowLevel > 0.0) {
+        level = MAX(level, gTEStatusBarTimeWindowLevel + 1.0);
     }
-    if (host->fg) [host->fg release];
-    memset(host, 0, sizeof(*host));
+    if (fabs(window.windowLevel - level) > 0.5) window.windowLevel = level;
+}
+
+static void TERenderOverlayWindow(TEStatusOverlayKind kind, UIWindow *window, UILabel *label, NSString *text,
+                                  CGFloat fontSize, int weightLevel, BOOL multiline, CGPoint origin) {
+    (void)kind;
+    if (!window || !label) return;
+    TESyncOverlayWindowSceneAndLevel(window);
+
+    UIFontWeight weight = TEWeightValueForLevel(weightLevel);
+    label.font = [UIFont monospacedDigitSystemFontOfSize:fontSize weight:weight];
+    label.text = text ?: @"";
+    label.numberOfLines = multiline ? 0 : 1;
+    label.textAlignment = NSTextAlignmentLeft;
+    label.lineBreakMode = NSLineBreakByClipping;
+
+    CGSize natural = [label sizeThatFits:CGSizeMake(1000.0, 1000.0)];
+    CGFloat labelW = ceil(natural.width);
+    CGFloat labelH = ceil(natural.height);
+    CGRect wrect = TEClampedOverlayFrame(origin, CGSizeMake(MAX(12.0, labelW + 12.0), MAX(10.0, labelH + 4.0)));
+    if (!CGRectEqualToRect(window.frame, wrect)) window.frame = wrect;
+    CGRect lrect = CGRectMake(6.0, 2.0, labelW, labelH);
+    if (!CGRectEqualToRect(label.frame, lrect)) label.frame = lrect;
+}
+
+static void TEReloadOverlayFeatureFlags(void) {
+    gTENetFeatureEnabled = TEPrefBool(kNetSpeedEnabledKey, YES);
+    gTEBatteryFeatureEnabled = TEPrefBool(kBatteryInfoEnabledKey, YES);
+    gTEChargeFeatureEnabled = TEPrefBool(kChargePowerEnabledKey, YES);
+    gTENetShowLockCached = TEPrefBool(kNetSpeedShowOnLockKey, YES);
+    gTEBatteryShowLockCached = TEPrefBool(kBatteryInfoShowOnLockKey, YES);
+    gTEChargeShowLockCached = TEPrefBool(kChargePowerShowOnLockKey, YES);
+}
+
+static CGFloat TELayerPresentationOpacity(UIView *v) {
+    if (!v) return 0.0;
+    CALayer *layer = v.layer;
+    if (!layer) return (CGFloat)v.alpha;
+    NSArray *keys = layer.animationKeys;
+    if (keys && keys.count > 0) {
+        CALayer *pres = layer.presentationLayer;
+        if (pres) return (CGFloat)pres.opacity;
+    }
+    return (CGFloat)layer.opacity;
+}
+
+// 读取某个系统状态栏实例当前在屏幕上的真实显示强度（0~1，含正在进行的透明度动画）
+static CGFloat TESystemStatusBarPresentationAlpha(UIView *fg) {
+    if (!fg) return 0.0;
+    UIWindow *win = fg.window;
+    if (!win) return 0.0;
+    if (win.hidden) return 0.0;
+
+    CGFloat a = 1.0;
+    UIView *p = fg;
+    int n = 0;
+    while (p && n < 24) {
+        if (p.hidden) return 0.0;
+        a *= TELayerPresentationOpacity(p);
+        if (a <= 0.001) return 0.0;
+        if (p == win) break;
+        p = p.superview;
+        n++;
+    }
+    if (p == win) {
+        a *= TELayerPresentationOpacity(win);
+    }
+    return MIN(MAX(a, 0.0), 1.0);
 }
 
 static TEStatusBarOverlayHost *TEOverlayHostForForegroundView(UIView *fg) {
@@ -3439,8 +3562,10 @@ static TEStatusBarOverlayHost *TEOverlayHostForForegroundView(UIView *fg) {
 
     // 清理已经脱离窗口树的旧宿主，腾出槽位
     for (int i = 0; i < kTEOverlayHostMax; i++) {
-        if (gTEOverlayHosts[i].fg && !gTEOverlayHosts[i].fg.window && !gTEOverlayHosts[i].fg.superview) {
-            TEDestroyOverlayHost(&gTEOverlayHosts[i]);
+        UIView *old = gTEOverlayHosts[i].fg;
+        if (old && !old.window && !old.superview) {
+            [old release];
+            memset(&gTEOverlayHosts[i], 0, sizeof(gTEOverlayHosts[i]));
         }
     }
 
@@ -3453,50 +3578,42 @@ static TEStatusBarOverlayHost *TEOverlayHostForForegroundView(UIView *fg) {
     TEStatusBarOverlayHost *host = &gTEOverlayHosts[slot];
     memset(host, 0, sizeof(*host));
     host->fg = [fg retain];
-    TELog([NSString stringWithFormat:@"host create fg=%@ win=%@", NSStringFromClass([fg class]), fg.window ? NSStringFromClass([fg.window class]) : @"nil"]);
-    host->netLabel = TENewStatusBarOverlayLabel();
-    host->batteryLabel = TENewStatusBarOverlayLabel();
-    host->chargeLabel = TENewStatusBarOverlayLabel();
-    [fg addSubview:host->netLabel];
-    [fg addSubview:host->batteryLabel];
-    [fg addSubview:host->chargeLabel];
-
-    if (gTEOverlayServicesStarted) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            TEOverlayTick();
-        });
-    }
     return host;
 }
 
-static void TEScanForegroundViewsInView(UIView *v, NSInteger depth) {
-    if (!v || depth > 16) return;
+static void TEScanForegroundViewsInView(UIView *v, NSInteger depth, NSInteger *budget) {
+    if (!v || depth > 24 || *budget <= 0) return;
+    (*budget)--;
     NSString *cls = NSStringFromClass([v class]) ?: @"";
     if ([cls isEqualToString:@"_UIStatusBarForegroundView"]) {
         TEOverlayHostForForegroundView(v);
         return;
     }
     for (UIView *sub in v.subviews) {
-        TEScanForegroundViewsInView(sub, depth + 1);
+        if (*budget <= 0) break;
+        TEScanForegroundViewsInView(sub, depth + 1, budget);
     }
 }
 
 static void TEEnsureStatusBarOverlayHosts(void) {
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (!w) continue;
+        if (w == gTENetOverlayWindow || w == gTEBatteryOverlayWindow || w == gTEChargeOverlayWindow) continue;
         NSString *wcls = NSStringFromClass([w class]) ?: @"";
-        // 只扫承载状态栏的窗口，避免每秒遍历桌面图标树
+        // 状态栏实例可能位于：主屏 UIStatusBarWindow、SceneLayout 预留窗口、App 前台的 SBMainSwitcherWindow。
+        // 之前漏掉 SBMainSwitcherWindow，导致注销后首次进入 App 经常扫不到 App 状态栏实例、悬浮不显示。
         if ([wcls rangeOfString:@"StatusBar"].location != NSNotFound ||
             [wcls rangeOfString:@"SceneLayout"].location != NSNotFound ||
+            [wcls rangeOfString:@"Switcher"].location != NSNotFound ||
             [wcls isEqualToString:@"UIWindow"]) {
-            TEScanForegroundViewsInView(w, 0);
+            NSInteger budget = 4000;
+            TEScanForegroundViewsInView(w, 0, &budget);
         }
     }
 }
 
 static void TEInstallStatusOverlayHooks(void) {
-    // 不 hook 状态栏视图生命周期，避免在 SpringBoard 启动早期插入子视图导致卡死；
-    // 现有状态栏实例在启动后已存在，由 1Hz tick 扫描挂载，新实例最多 1 秒内挂载。
+    // 状态栏实例只需按需扫描登记，不再挂载子视图
 }
 
 static UIView *TEFindClockViewInForeground(UIView *v, NSInteger depth) {
@@ -3516,6 +3633,23 @@ static UIView *TEFindClockViewInForeground(UIView *v, NSInteger depth) {
     return nil;
 }
 
+static BOOL TEOverlayCoverSheetPresented(void) {
+    if (TEIsLocked()) return YES;
+
+    CGSize screen = TEOverlayScreenSize();
+    CGRect screenRect = CGRectMake(0.0, 0.0, screen.width, screen.height);
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        if (!w || w.hidden || w.alpha <= 0.01) continue;
+        if (w == gTENetOverlayWindow || w == gTEBatteryOverlayWindow || w == gTEChargeOverlayWindow) continue;
+        NSString *wcls = NSStringFromClass([w class]) ?: @"";
+        if (![wcls containsString:@"CoverSheet"]) continue;
+        CGRect frame = [w convertRect:w.bounds toWindow:nil];
+        if (!CGRectIntersectsRect(frame, screenRect)) continue;
+        return YES;
+    }
+    return NO;
+}
+
 static void TEOverlayStyleForHost(TEStatusBarOverlayHost *host, BOOL cover,
                                   UIColor **outColor, UIColor **outShadow, CGSize *outOffset) {
     UIColor *color = nil;
@@ -3523,7 +3657,12 @@ static void TEOverlayStyleForHost(TEStatusBarOverlayHost *host, BOOL cover,
     CGSize offset = CGSizeZero;
 
     // 1) 优先直接读取本状态栏实例里“系统时间视图”的真实颜色
-    UIView *clock = host ? TEFindClockViewInForeground(host->fg, 0) : nil;
+    UIView *clock = nil;
+    if (host && host->fg) {
+        UIView *v = host->fg;
+        v = TEFindClockViewInForeground(v, 0);
+        clock = v;
+    }
     if (clock) {
         color = TEResolvedColorForStatusBar(TEViewTextColorValue(clock), clock);
         if (!TEUIColorUsable(color)) color = nil;
@@ -3559,80 +3698,95 @@ static void TEApplyOverlayLabelStyle(UILabel *label, UIColor *color, UIColor *sh
     }
 }
 
-static void TERenderAttachedOverlayLabel(UILabel *label, UIView *fg, NSString *text,
-                                         CGPoint origin, CGFloat fontSize, int weightLevel,
-                                         BOOL multiline, UIColor *color, UIColor *shadow, CGSize offset) {
-    if (!label || !fg) return;
-    if (label.superview != fg) [fg addSubview:label];
-
-    UIFontWeight weight = TEWeightValueForLevel(weightLevel);
-    label.font = [UIFont monospacedDigitSystemFontOfSize:fontSize weight:weight];
-    label.text = text ?: @"";
-    label.numberOfLines = multiline ? 0 : 1;
-    label.textAlignment = NSTextAlignmentLeft;
-    label.lineBreakMode = NSLineBreakByClipping;
-
-    CGSize natural = [label sizeThatFits:CGSizeMake(1000.0, 1000.0)];
-    CGFloat labelW = ceil(natural.width);
-    CGFloat labelH = ceil(natural.height);
-    // 保持旧版坐标口径：外部 origin 是原悬浮窗左上角，文本在窗内偏移 (6, 2)
-    CGRect wrect = TEClampedOverlayFrame(origin, CGSizeMake(MAX(12.0, labelW + 12.0), MAX(10.0, labelH + 4.0)));
-    CGPoint screenPt = CGPointMake(wrect.origin.x + 6.0, wrect.origin.y + 2.0);
-    CGPoint local = screenPt;
-    if (fg.window) local = [fg convertPoint:screenPt fromView:nil];
-    label.frame = CGRectMake(floor(local.x), floor(local.y), labelW, labelH);
-
-    TEApplyOverlayLabelStyle(label, color, shadow, offset);
-    if (label.superview == fg) [fg bringSubviewToFront:label];
-}
-
-static void TERefreshOverlayHostAppearance(void) {
-    BOOL cover = TEOverlayCoverSheetPresented();
-    BOOL netEnabled = TEPrefBool(kNetSpeedEnabledKey, YES);
-    BOOL batEnabled = TEPrefBool(kBatteryInfoEnabledKey, YES);
-    BOOL chgEnabled = TEPrefBool(kChargePowerEnabledKey, YES);
-    BOOL netShowLock = TEPrefBool(kNetSpeedShowOnLockKey, YES);
-    BOOL batShowLock = TEPrefBool(kBatteryInfoShowOnLockKey, YES);
-    BOOL chgShowLock = TEPrefBool(kChargePowerShowOnLockKey, YES);
-
+static TEStatusBarOverlayHost *TEActiveStatusBarHost(CGFloat *outAlpha) {
+    TEStatusBarOverlayHost *best = NULL;
+    CGFloat bestA = 0.0;
     for (int i = 0; i < kTEOverlayHostMax; i++) {
         TEStatusBarOverlayHost *host = &gTEOverlayHosts[i];
         if (!host->fg) continue;
-        UIColor *color = nil;
-        UIColor *shadow = nil;
-        CGSize offset = CGSizeZero;
-        TEOverlayStyleForHost(host, cover, &color, &shadow, &offset);
+        CGFloat a = TESystemStatusBarPresentationAlpha(host->fg);
+        if (a > bestA + 0.001) {
+            bestA = a;
+            best = host;
+        }
+    }
+    if (outAlpha) *outAlpha = bestA;
+    return best;
+}
 
-        BOOL netHidden = !(netEnabled && (!cover || netShowLock));
-        if (host->netLabel.hidden != netHidden) host->netLabel.hidden = netHidden;
-        if (!netHidden) TEApplyOverlayLabelStyle(host->netLabel, color, shadow, offset);
+static void TERefreshOverlayStyleAndColor(void) {
+    BOOL cover = gTECurrentCover;
+    TEStatusBarOverlayHost *active = TEActiveStatusBarHost(NULL);
 
-        BOOL batHidden = !(batEnabled && (!cover || batShowLock));
-        if (host->batteryLabel.hidden != batHidden) host->batteryLabel.hidden = batHidden;
-        if (!batHidden) TEApplyOverlayLabelStyle(host->batteryLabel, color, shadow, offset);
+    UIColor *color = nil;
+    UIColor *shadow = nil;
+    CGSize offset = CGSizeZero;
+    if (active) TEOverlayStyleForHost(active, cover, &color, &shadow, &offset);
+    if (!color) {
+        color = cover ? [UIColor whiteColor] : (gTEStatusBarTimeTextColor ?: [UIColor whiteColor]);
+    }
+    TEApplyOverlayLabelStyle(gTENetOverlayLabel, color, shadow, offset);
+    TEApplyOverlayLabelStyle(gTEBatteryOverlayLabel, color, shadow, offset);
+    TEApplyOverlayLabelStyle(gTEChargeOverlayLabel, color, shadow, offset);
+}
 
-        BOOL chgHidden = !(chgEnabled && (!cover || chgShowLock));
-        if (host->chargeLabel.hidden != chgHidden) host->chargeLabel.hidden = chgHidden;
-        if (!chgHidden) TEApplyOverlayLabelStyle(host->chargeLabel, color, shadow, offset);
+static void TEApplyOverlayWindowVisibility(UIWindow *window, BOOL allowed, CGFloat systemAlpha) {
+    if (!window) return;
+    CGFloat target = allowed ? MIN(MAX(systemAlpha, 0.0), 1.0) : 0.0;
+    if (target <= 0.004) {
+        if (!window.hidden) window.hidden = YES;
+        if (window.alpha != 0.0) window.alpha = 0.0;
+        return;
+    }
+    if (window.hidden) {
+        window.alpha = target;
+        window.hidden = NO;
+    } else if (fabs(window.alpha - target) > 0.004) {
+        window.alpha = target;
     }
 }
 
-static BOOL TEOverlayCoverSheetPresented(void) {
-    if (TEIsLocked()) return YES;
-
-    CGSize screen = TEOverlayScreenSize();
-    CGRect screenRect = CGRectMake(0.0, 0.0, screen.width, screen.height);
-    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
-        if (!w || w.hidden || w.alpha <= 0.01) continue;
-        if (w == gTENetOverlayWindow || w == gTEBatteryOverlayWindow || w == gTEChargeOverlayWindow) continue;
-        NSString *wcls = NSStringFromClass([w class]) ?: @"";
-        if (![wcls containsString:@"CoverSheet"]) continue;
-        CGRect frame = [w convertRect:w.bounds toWindow:nil];
-        if (!CGRectIntersectsRect(frame, screenRect)) continue;
-        return YES;
+static void TEApplyOverlayVisibilityNow(void) {
+    CGFloat systemAlpha = 0.0;
+    for (int i = 0; i < kTEOverlayHostMax; i++) {
+        TEStatusBarOverlayHost *host = &gTEOverlayHosts[i];
+        if (!host->fg) continue;
+        CGFloat a = TESystemStatusBarPresentationAlpha(host->fg);
+        if (a > systemAlpha) systemAlpha = a;
     }
-    return NO;
+    BOOL cover = gTECurrentCover;
+    BOOL netAllowed = gTENetFeatureEnabled && (!cover || gTENetShowLockCached);
+    BOOL batAllowed = gTEBatteryFeatureEnabled && (!cover || gTEBatteryShowLockCached);
+    BOOL chgAllowed = gTEChargeFeatureEnabled && gTEPluggedCached && (!cover || gTEChargeShowLockCached);
+    TEApplyOverlayWindowVisibility(gTENetOverlayWindow, netAllowed, systemAlpha);
+    TEApplyOverlayWindowVisibility(gTEBatteryOverlayWindow, batAllowed, systemAlpha);
+    TEApplyOverlayWindowVisibility(gTEChargeOverlayWindow, chgAllowed, systemAlpha);
 }
+
+static void TEOverlayDisplayLinkTick(CADisplayLink *link) {
+    (void)link;
+    TEApplyOverlayVisibilityNow();
+}
+
+@interface TEOverlayDisplayLinkProxy : NSObject
+- (void)teHandleDisplayLink:(CADisplayLink *)link;
+@end
+
+@implementation TEOverlayDisplayLinkProxy
+- (void)teHandleDisplayLink:(CADisplayLink *)link {
+    TEOverlayDisplayLinkTick(link);
+}
+@end
+
+static void TEStartOverlayDisplayLinkIfNeeded(void) {
+    if (gTEOverlayDisplayLink) return;
+    gTEOverlayDisplayLinkProxy = [[TEOverlayDisplayLinkProxy alloc] init];
+    gTEOverlayDisplayLink = [CADisplayLink displayLinkWithTarget:gTEOverlayDisplayLinkProxy
+                                                        selector:@selector(teHandleDisplayLink:)];
+    if (!gTEOverlayDisplayLink) return;
+    [gTEOverlayDisplayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+}
+
 
 #pragma mark 网速 / 电池 / 充电 文本
 
@@ -3881,16 +4035,17 @@ static CGRect TEClampedOverlayFrame(CGPoint origin, CGSize size) {
 }
 
 static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics) {
+    TEReloadOverlayFeatureFlags();
     TEEnsureStatusBarOverlayHosts();
+    TEEnsureOverlayWindowsCreated();
 
     BOOL cover = TEOverlayCoverSheetPresented();
-    BOOL netEnabled = TEPrefBool(kNetSpeedEnabledKey, YES);
-    BOOL batEnabled = TEPrefBool(kBatteryInfoEnabledKey, YES);
-    BOOL chgEnabled = TEPrefBool(kChargePowerEnabledKey, YES);
-    BOOL netShowLock = TEPrefBool(kNetSpeedShowOnLockKey, YES);
-    BOOL batShowLock = TEPrefBool(kBatteryInfoShowOnLockKey, YES);
-    BOOL chgShowLock = TEPrefBool(kChargePowerShowOnLockKey, YES);
+    gTECurrentCover = cover;
+    BOOL netEnabled = gTENetFeatureEnabled;
+    BOOL batEnabled = gTEBatteryFeatureEnabled;
+    BOOL chgEnabled = gTEChargeFeatureEnabled;
     BOOL plugged = (metrics.charging || metrics.externalConnected);
+    gTEPluggedCached = plugged;
 
     NSString *netText = netEnabled ? TENetworkOverlayText() : nil;
     NSString *batText = batEnabled ? TEBatteryOverlayText(metrics) : nil;
@@ -3910,37 +4065,21 @@ static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics) {
     int chgWeight = TEOverlayWeightPref(kChargePowerWeightKey, kChargePowerBoldKey);
     CGPoint chgOrigin = TEOverlaySavedOrigin(TEStatusOverlayKindCharge);
 
-    for (int i = 0; i < kTEOverlayHostMax; i++) {
-        TEStatusBarOverlayHost *host = &gTEOverlayHosts[i];
-        if (!host->fg) continue;
-
-        UIColor *color = nil;
-        UIColor *shadow = nil;
-        CGSize offset = CGSizeZero;
-        TEOverlayStyleForHost(host, cover, &color, &shadow, &offset);
-
-        // 标签自己只负责“功能开关/锁屏通知中心开关”；其余显隐交给系统状态栏实例的父视图动画
-        BOOL netAllowed = netEnabled && (!cover || netShowLock);
-        host->netLabel.hidden = !netAllowed;
-        if (netEnabled) {
-            TERenderAttachedOverlayLabel(host->netLabel, host->fg, netText, netOrigin,
-                                         netSize, netWeight, netMulti, color, shadow, offset);
-        }
-
-        BOOL batAllowed = batEnabled && (!cover || batShowLock);
-        host->batteryLabel.hidden = !batAllowed;
-        if (batEnabled) {
-            TERenderAttachedOverlayLabel(host->batteryLabel, host->fg, batText, batOrigin,
-                                         batSize, batWeight, batMulti, color, shadow, offset);
-        }
-
-        BOOL chgAllowed = chgEnabled && plugged && (!cover || chgShowLock);
-        host->chargeLabel.hidden = !chgAllowed;
-        if (chgEnabled && plugged) {
-            TERenderAttachedOverlayLabel(host->chargeLabel, host->fg, chgText, chgOrigin,
-                                         chgSize, chgWeight, NO, color, shadow, offset);
-        }
+    if (gTENetOverlayWindow && gTENetOverlayLabel && netText) {
+        TERenderOverlayWindow(TEStatusOverlayKindNetwork, gTENetOverlayWindow, gTENetOverlayLabel,
+                              netText, netSize, netWeight, netMulti, netOrigin);
     }
+    if (gTEBatteryOverlayWindow && gTEBatteryOverlayLabel && batText) {
+        TERenderOverlayWindow(TEStatusOverlayKindBattery, gTEBatteryOverlayWindow, gTEBatteryOverlayLabel,
+                              batText, batSize, batWeight, batMulti, batOrigin);
+    }
+    if (gTEChargeOverlayWindow && gTEChargeOverlayLabel && chgText) {
+        TERenderOverlayWindow(TEStatusOverlayKindCharge, gTEChargeOverlayWindow, gTEChargeOverlayLabel,
+                              chgText, chgSize, chgWeight, NO, chgOrigin);
+    }
+
+    TERefreshOverlayStyleAndColor();
+    TEApplyOverlayVisibilityNow();
 }
 
 static void TECommitStatusBarSignature(void) {
@@ -3949,72 +4088,30 @@ static void TECommitStatusBarSignature(void) {
     gTELastAppliedSBSig = [sig copy];
 }
 
-static void TEOverlayTick(void);
-
-static CGFloat TEEffectiveAlpha(UIView *v) {
-    CGFloat a = 1.0;
-    UIView *p = v;
-    int n = 0;
-    while (p && n < 10) { a *= p.alpha; p = p.superview; n++; }
-    if (v.window) a *= v.window.alpha;
-    return a;
-}
-static BOOL TEAnyHidden(UIView *v) {
-    UIView *p = v;
-    int n = 0;
-    while (p && n < 10) { if (p.hidden) return YES; p = p.superview; n++; }
-    if (v.window && v.window.hidden) return YES;
-    return NO;
-}
-static void TELogHostLine(int i, TEStatusBarOverlayHost *h, const char *tag) {
-    if (!h->fg) return;
-    CGRect lab = [h->netLabel convertRect:h->netLabel.bounds toView:nil];
-    CGRect fgr = [h->fg convertRect:h->fg.bounds toView:nil];
-    UIWindow *win = h->fg.window;
-    TELog([NSString stringWithFormat:@"%s h%d win=%@ wh=%d wa=%.2f wf=%@ lab=%@ fgr=%@ lf=%@ effA=%.2f hid=%d lhid=%d cha=%.2f %.2f cover=%d %@",
-           tag, i, win ? NSStringFromClass([win class]) : @"nil", win ? (win.hidden ? 1 : 0) : -1, win ? win.alpha : -1.0,
-           win ? NSStringFromCGRect(win.frame) : @"nil", NSStringFromCGRect(lab), NSStringFromCGRect(fgr),
-           NSStringFromCGRect(h->netLabel.frame), TEEffectiveAlpha(h->fg), TEAnyHidden(h->fg) ? 1 : 0,
-           h->netLabel.hidden ? 1 : 0, h->fg.alpha, h->fg.window ? h->fg.window.alpha : -1.0,
-           gTECurrentCover ? 1 : 0, TEParentChain(h->fg)]);
-}
-static void TELogHostMotion(void) {
-    static CGRect sLab[8];
-    static CGFloat sEff[8];
-    static int sHid[8];
-    static int sInit = 0;
-    static int sLastWinCount = -1;
-    NSArray *wins = TEAllWindowsIncludingScenes();
-    if ((int)wins.count != sLastWinCount) {
-        sLastWinCount = (int)wins.count;
-        NSMutableString *ws = [NSMutableString string];
-        for (UIWindow *w in wins) {
-            [ws appendFormat:@"%@(h%d,a%.2f,l%.0f,o=%@) ", NSStringFromClass([w class]), w.hidden ? 1 : 0, w.alpha, w.windowLevel, NSStringFromCGPoint(w.frame.origin)];
-        }
-        TELog([@"windows: " stringByAppendingString:ws]);
-    }
-    for (int i = 0; i < kTEOverlayHostMax; i++) {
-        TEStatusBarOverlayHost *h = &gTEOverlayHosts[i];
-        if (!h->fg || !h->netLabel) continue;
-        CGRect lab = [h->netLabel convertRect:h->netLabel.bounds toView:nil];
-        CGFloat eff = TEEffectiveAlpha(h->fg);
-        int hid = (TEAnyHidden(h->fg) || h->netLabel.hidden) ? 1 : 0;
-        BOOL changed = !sInit ||
-            fabs(lab.origin.x - sLab[i].origin.x) > 0.4 || fabs(lab.origin.y - sLab[i].origin.y) > 0.4 ||
-            fabs(lab.size.width - sLab[i].size.width) > 0.4 || fabs(lab.size.height - sLab[i].size.height) > 0.4 ||
-            fabs(eff - sEff[i]) > 0.03 || hid != sHid[i];
-        if (changed) {
-            TELogHostLine(i, h, "motion");
-            sLab[i] = lab; sEff[i] = eff; sHid[i] = hid;
-        }
-    }
-    sInit = 1;
-}
-
 static void TECheckStatusBarChange(void) {
     TEUpdateStatusBarTimeState();
-    TERefreshOverlayHostAppearance();
-    TELogHostMotion();
+
+    // 注销后首次进入 App 时，App 状态栏实例（位于 SBMainSwitcherWindow）可能刚出现；
+    // 若当前已知宿主全都不可见且宿主数量不足 3，节流补扫一次，避免悬浮迟迟不显示。
+    static CFAbsoluteTime sLastEnsureScan = 0.0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    int hostCount = 0;
+    CGFloat vis = 0.0;
+    for (int i = 0; i < kTEOverlayHostMax; i++) {
+        UIView *fg = gTEOverlayHosts[i].fg;
+        if (!fg) continue;
+        hostCount++;
+        CGFloat a = TESystemStatusBarPresentationAlpha(fg);
+        if (a > vis) vis = a;
+    }
+    if (vis <= 0.01 && hostCount < 3 && now - sLastEnsureScan > 0.15) {
+        sLastEnsureScan = now;
+        TEEnsureStatusBarOverlayHosts();
+    }
+
+    TERefreshOverlayStyleAndColor();
+    TEApplyOverlayVisibilityNow();
+
     NSString *sig = TECurrentSBSignature();
     if (gTELastAppliedSBSig && [sig isEqualToString:gTELastAppliedSBSig]) return;
     TEOverlayTick();
@@ -4032,9 +4129,6 @@ static void TEOverlayTick(void) {
     if (needBattery) metrics = TEGetBatteryMetrics();
 
     TEUpdateAllOverlayLabels(metrics);
-    for (int i = 0; i < kTEOverlayHostMax; i++) {
-        if (gTEOverlayHosts[i].fg) TELogHostLine(i, &gTEOverlayHosts[i], "tick");
-    }
     TECommitStatusBarSignature();
 }
 
@@ -4054,6 +4148,10 @@ static void TEStartStatusOverlayServices(void) {
                    dispatch_get_main_queue(), ^{
         TEEnsureStatusBarOverlayHosts();
         TEUpdateStatusBarTimeState();
+        TEReloadOverlayFeatureFlags();
+        TEEnsureOverlayWindowsCreated();
+        TEStartOverlayDisplayLinkIfNeeded();
+        TEApplyOverlayVisibilityNow();
         if (gTEStatusCheckTimer) return;
         gTEStatusCheckTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         if (!gTEStatusCheckTimer) return;
