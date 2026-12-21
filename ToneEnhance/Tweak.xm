@@ -6265,15 +6265,14 @@ static void TEOverlayTick(void) {
 }
 
 static BOOL TEViewIsInOurHostWindow(id v) {
-    // v2.7.43: 只处理「我们宿主状态栏所在窗口」里的原生时钟；控制中心等其它窗口自己那套状态栏时钟一律不碰
+    // v2.7.44: 还原为「只要不是控制中心窗口里的时钟就拦截」；窗口为 nil（视图刚创建、还没挂进窗口）时保持提前拦截，
+    // 避免切 App/控制中心关闭瞬间原生时间闪出与我们文字重叠；控制中心窗口自己那套状态栏时钟不碰。
     UIView *uv = (UIView *)v;
     UIWindow *vw = uv.window;
-    if (!vw) return NO;
-    UIWindow *hw = gTEOverlayHostView ? gTEOverlayHostView.window : nil;
-    if (hw) return (vw == hw);
+    if (!vw) return YES;
     NSString *vwc = NSStringFromClass([vw class]) ?: @"";
-    return ([vwc rangeOfString:@"StatusBarWindow"].location != NSNotFound ||
-            [vwc rangeOfString:@"SwitcherWindow"].location != NSNotFound);
+    if ([vwc rangeOfString:@"ControlCenter"].location != NSNotFound || [vwc rangeOfString:@"CCUI"].location != NSNotFound) return NO;
+    return YES;
 }
 
 static void TEForceNativeClockHiddenIfNeeded(id self) {
