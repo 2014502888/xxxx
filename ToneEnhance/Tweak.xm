@@ -5442,14 +5442,45 @@ static UIView *TEFindVisibleStatusBarModernDeep(UIView *root, UIWindow *win, NSI
     return nil;
 }
 
-static UIView *TEFindSwitcherPageHostAncestor(void) {
-    UIView *anchor = gTEOverlayHostView ?: (gTEOverlayContentView ? gTEOverlayContentView.superview : nil);
-    if (!anchor) return nil;
-    for (UIView *cur = anchor; cur; cur = cur.superview) {
-        NSString *cls = NSStringFromClass([cur class]) ?: @"";
-        if ([cls rangeOfString:@"SBAppSwitcherPageView"].location != NSNotFound) return cur;
+static UIView *TEFindSwitcherPageHostAncestor(UIWindow *switcherWin) {
+    if (!switcherWin) return nil;
+    CGSize screen = TEOverlayScreenSize();
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:switcherWin];
+    NSUInteger head = 0;
+    UIView *best = nil;
+    CGFloat bestArea = 0.0;
+    UIView *pageViewLast = nil;
+    while (head < queue.count && head < 40000) {
+        UIView *v = (UIView *)[queue objectAtIndex:head];
+        head++;
+        if (v != switcherWin) {
+            NSString *cls = NSStringFromClass([v class]) ?: @"";
+            if ([cls rangeOfString:@"SBAppSwitcherPageView"].location != NSNotFound ||
+                [cls rangeOfString:@"PageView"].location != NSNotFound) {
+                pageViewLast = v;
+                CGRect r = [v convertRect:v.bounds toView:nil];
+                CGFloat area = r.size.width * r.size.height;
+                if (!v.hidden && area > bestArea && r.size.width >= 200.0 && r.size.height >= 300.0) {
+                    bestArea = area;
+                    best = v;
+                }
+            }
+        }
+        for (UIView *sub in v.subviews) [queue addObject:sub];
     }
-    return nil;
+    static int sLastPageDiag = -1;
+    int pd = (best != nil) ? 1 : 0;
+    if (pd != sLastPageDiag) {
+        sLastPageDiag = pd;
+        TEDiagLog(@"PAGEVIEW best=%@ last=%@ area=%.0f/%d b=(%.0f,%.0f,%.0f,%.0f) sw=%.0fx%.0f",
+                  best ? (NSStringFromClass([best class]) ?: @"?") : @"nil",
+                  pageViewLast ? (NSStringFromClass([pageViewLast class]) ?: @"?") : @"nil",
+                  bestArea, (int)queue.count,
+                  best ? best.bounds.origin.x : 0.0, best ? best.bounds.origin.y : 0.0,
+                  best ? best.bounds.size.width : 0.0, best ? best.bounds.size.height : 0.0,
+                  screen.width, screen.height);
+    }
+    return best;
 }
 
 static UIView *TEGraceWrapForPageView(UIView *pageView) {
@@ -5511,7 +5542,7 @@ static UIView *TEFindStatusBarHostView(void) {
     // 控制中心打开/收起过渡空窗期：App 自带状态栏（Switcher 窗口里的 Modern）被系统淡出约 1 秒，
     // 此时窗口本体仍可见。把内容临时挂到页面容器（SBAppSwitcherPageView）顶部：
     // CC 窗口盖在上面时看不到；CC 一消失立刻可见，不再等系统恢复 App 状态栏。
-    UIView *pageView = TEFindSwitcherPageHostAncestor();
+    UIView *pageView = TEFindSwitcherPageHostAncestor(switcherWin);
     UIView *wrap = TEGraceWrapForPageView(pageView);
     static int sLastGrace = -1;
     int grNow = wrap ? 1 : 0;
