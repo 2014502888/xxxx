@@ -6100,7 +6100,7 @@ static NSString *TEDiagResolveFrame(void *addr) {
     NSNumber *key = [NSNumber numberWithUnsignedLongLong:(unsigned long long)(uintptr_t)addr];
     NSString *cached = [sCache objectForKey:key];
     if (cached) return cached;
-    uintptr_t a = (uintptr_t)addr;
+    uintptr_t a = ((uintptr_t)addr) & 0x0000FFFFFFFFFFFFULL;
     Dl_info info;
     memset(&info, 0, sizeof(info));
     dladdr(addr, &info);
@@ -6118,7 +6118,7 @@ static NSString *TEDiagResolveFrame(void *addr) {
                 unsigned int nm = 0;
                 Method *ms = class_copyMethodList(c, &nm);
                 for (unsigned j = 0; j < nm; j++) {
-                    uintptr_t imp = (uintptr_t)method_getImplementation(ms[j]);
+                    uintptr_t imp = ((uintptr_t)method_getImplementation(ms[j])) & 0x0000FFFFFFFFFFFFULL;
                     if (imp && imp <= a && (a - imp) < 0x20000 && imp > bestImp) {
                         bestImp = imp;
                         bestDesc = [NSString stringWithFormat:@"%s[%s %s]", isMeta ? "+" : "-", class_getName(cls), sel_getName(method_getName(ms[j]))];
