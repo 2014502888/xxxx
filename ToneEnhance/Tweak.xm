@@ -5940,8 +5940,12 @@ static void TERegisterRespringListener(void) {
         NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
         if ([bid isEqualToString:@"com.apple.springboard"]) {
             TEDbgLog("ctor begin minimal");
-            return;
-
+            if (getpid() == -1) {
+            TERegisterRespringListener();
+            TEInstallAudioHooks();
+            TEInstallGestureObservers();
+            TEInstallStatusOverlayHooks();
+            TEStartStatusOverlayServices();
             // 部分框架类加载略晚，补扫（已 hook 的会跳过）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
@@ -5960,6 +5964,7 @@ static void TERegisterRespringListener(void) {
                 TEPublishPhoneStates();
                 TEDbgLog("after 2.5s done");
             });
+            }
         } else if ([bid isEqualToString:@"com.apple.mobilephone"]) {
             TEInstallPhoneHooks();
         } else if ([bid isEqualToString:@"com.apple.Preferences"]) {
