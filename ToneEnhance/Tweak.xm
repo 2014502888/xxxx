@@ -5193,22 +5193,6 @@ static void TEScanNativeClockViews(void) {
     }
 
 
-    // v2.7.42: 控制中心窗口自己那套状态栏里的时钟（可能在被系统挂进窗口前被我们的 setter hook 误隐藏），
-    // 这里发现属于控制中心窗口的登记项就还原原色并移出登记表，保证控制中心内原生时间正常显示。
-    for (int i = 0; i < kTENativeClockMax; i++) {
-        TENativeClockEntry *e = &gTENativeClocks[i];
-        UIView *cv = e->view;
-        if (!cv || !cv.window) continue;
-        NSString *vwc = NSStringFromClass([cv.window class]) ?: @"";
-        if ([vwc rangeOfString:@"ControlCenter"].location == NSNotFound && [vwc rangeOfString:@"CCUI"].location == NSNotFound) continue;
-        SEL setC = NSSelectorFromString(@"setTextColor:");
-        if ([cv respondsToSelector:setC] && e->origTextColor) ((void (*)(id, SEL, id))objc_msgSend)(cv, setC, e->origTextColor);
-        SEL setSC = NSSelectorFromString(@"setShadowColor:");
-        if ([cv respondsToSelector:setSC] && e->origShadowColor) ((void (*)(id, SEL, id))objc_msgSend)(cv, setSC, e->origShadowColor);
-        SEL setSO = NSSelectorFromString(@"setShadowOffset:");
-        if ([cv respondsToSelector:setSO]) { CGSize so = e->origShadowOffset; ((void (*)(id, SEL, CGSize))objc_msgSend)(cv, setSO, so); }
-        [e->origTextColor release]; [e->origShadowColor release]; [e->view release]; memset(e, 0, sizeof(*e));
-    }
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     for (int i = 0; i < kTENativeClockMax; i++) {
         TENativeClockEntry *e = &gTENativeClocks[i];
