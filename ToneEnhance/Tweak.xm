@@ -3185,6 +3185,63 @@ static void TEDiagDumpSBState(void) {
         ww++;
     }
     [s appendFormat:@"interesting=%d\n", c];
+    NSArray *internalWins = nil;
+    Class uiWindowCls = NSClassFromString(@"UIWindow");
+    SEL allWinSel = NSSelectorFromString(@"_allWindowsIncludingInternalWindows:onlyVisibleWindows:");
+    if (uiWindowCls && [uiWindowCls respondsToSelector:allWinSel]) {
+        internalWins = ((id (*)(id, SEL, BOOL, BOOL))objc_msgSend)(uiWindowCls, allWinSel, YES, NO);
+        [s appendFormat:@"ALLWIN_INTERNAL count=%lu\n", (unsigned long)internalWins.count];
+    } else {
+        SEL appWinSel = NSSelectorFromString(@"_windowsIncludingInternalWindows:onlyVisibleWindows:");
+        if ([app respondsToSelector:appWinSel]) {
+            internalWins = ((id (*)(id, SEL, BOOL, BOOL))objc_msgSend)(app, appWinSel, YES, NO);
+            [s appendFormat:@"APPRWIN_INTERNAL count=%lu\n", (unsigned long)internalWins.count];
+        }
+    }
+    int iw = 0;
+    for (UIWindow *w in internalWins) {
+        if (![w isKindOfClass:[UIWindow class]]) continue;
+        [s appendFormat:@"IW[%d] %@ lvl=%.0f hid=%d a=%.2f f=%@ scene=%@ subs=%lu\n",
+         iw, NSStringFromClass([w class]) ?: @"?", w.windowLevel, (int)w.hidden, w.alpha,
+         NSStringFromCGRect(w.frame), NSStringFromClass([w.windowScene class]) ?: @"nil",
+         (unsigned long)w.subviews.count];
+        NSMutableArray *st2 = [NSMutableArray arrayWithObject:w];
+        NSInteger vv = 0;
+        while (st2.count && vv < 8000) {
+            UIView *v = [st2 lastObject];
+            [st2 removeLastObject];
+            vv++;
+            NSString *cls = NSStringFromClass([v class]) ?: @"";
+            id text = TEViewTextValue(v);
+            BOOL isClock = ([text isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(text));
+            if (isClock || [cls rangeOfString:@"StatusBar"].location != NSNotFound || [cls rangeOfString:@"Time"].location != NSNotFound) {
+                CGRect r = [v convertRect:v.bounds toView:nil];
+                [s appendFormat:@"  IV[%d] %@ txt=%@ hid=%d a=%.2f b=%@ r=%@ win=%@ vis=%d\n",
+                 iw, cls, [text isKindOfClass:[NSString class]] ? text : @"", (int)v.hidden, v.alpha,
+                 NSStringFromCGRect(v.bounds), NSStringFromCGRect(r),
+                 v.window ? (NSStringFromClass([v.window class]) ?: @"?") : @"nil",
+                 (int)TEViewVisibleForStatusBar(v)];
+            }
+            for (UIView *sub in v.subviews) [st2 addObject:sub];
+        }
+        [s appendFormat:@"  IWIN[%d] visited=%ld\n", iw, (long)vv];
+        iw++;
+    }
+    id scene0 = [app.connectedScenes anyObject];
+    if (scene0) {
+        unsigned int mc = 0;
+        Method *ml = class_copyMethodList([scene0 class], &mc);
+        NSMutableString *ms = [NSMutableString string];
+        for (unsigned int i = 0; i < mc; i++) {
+            NSString *mn = NSStringFromSelector(method_getName(ml[i]));
+            if ([mn rangeOfString:@"status" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                [mn rangeOfString:@"window" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                [ms appendFormat:@"%@ ", mn];
+            }
+        }
+        free(ml);
+        [s appendFormat:@"SCENE_METHODS %@\n", ms];
+    }
     CFPreferencesSetAppValue(CFSTR("__teDiagSB"), (__bridge CFStringRef)s,
                              (__bridge CFStringRef)kTEPrefsDomain);
     CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
