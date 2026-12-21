@@ -5671,7 +5671,6 @@ static void TERefreshOverlayVisibilityAndStyle(void) {
     if (!gTEOverlayContentView) return;
 
     BOOL cover = gTECurrentCover;
-    BOOL cc = TEControlCenterPresented();
 
     BOOL timeAllowed = gTETimeFeatureEnabled && (!cover || gTETimeShowLockCached);
     BOOL netAllowed = gTENetFeatureEnabled && (!cover || gTENetShowLockCached) &&
@@ -5706,7 +5705,9 @@ static void TERefreshOverlayVisibilityAndStyle(void) {
     // 系统隐藏状态栏时会把 UIStatusBar_Modern 根视图 alpha 淡到 0（App 上滑/滚动隐藏、
     // 进入某些全屏界面等），我们的内容作为其子视图一起继承淡出/恢复，与原生时间/WiFi/电池一致。
     // 这里只按功能开关 + 锁屏/通知中心开关控制内部内容显隐，不再用独立悬浮窗强制常显。
-    BOOL showNow = showAny && !cc;
+    // 控制中心是更高层级窗口盖在状态栏上方，不需要我们自己把内容 hidden；
+    // 去掉按控制中心状态切换 hidden 后，收起控制中心时内容会跟原生电池/WiFi 同步淡入，不再延迟出现。
+    BOOL showNow = showAny;
     if (gTEOverlayContentView) gTEOverlayContentView.hidden = !showNow;
 }
 
