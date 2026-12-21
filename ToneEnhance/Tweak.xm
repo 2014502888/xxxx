@@ -2431,6 +2431,7 @@ static UILabel *gTEBatteryOverlayLabel = nil;
 static UIWindow *gTEChargeOverlayWindow = nil;
 static UILabel *gTEChargeOverlayLabel = nil;
 static dispatch_source_t gTEOverlayTimer = NULL;
+static dispatch_source_t gTEStatusCheckTimer = NULL;
 static BOOL gTEOverlayServicesStarted = NO;
 
 static TENetIfState gTENetIfStates[16];
@@ -3265,6 +3266,10 @@ static void TEDumpRuntimeInfo(void) {
 }
 
 static void TEWriteDiagState(const char *branch) {
+    static NSTimeInterval sLastDiagWrite = 0.0;
+    NSTimeInterval diagNow = CACurrentMediaTime();
+    if (diagNow - sLastDiagWrite < 0.5) return;
+    sLastDiagWrite = diagNow;
     NSMutableString *s = [NSMutableString string];
     UIView *tv = gTEStatusBarTimeView;
     [s appendFormat:@"%s vis=%d view=%@ win=%@ wlvl=%.0f color=%@\n", branch, (int)gTEStatusBarTimeVisible,
@@ -3300,7 +3305,109 @@ static void TEWriteDiagState(const char *branch) {
     CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
 }
 
+static id TESBStatusBarManagerInstance2(void) {
+    Class cls = NSClassFromString(@"SBStatusBarManager");
+    if (!cls) return nil;
+    SEL sel = NSSelectorFromString(@"sharedInstance");
+    if (![cls respondsToSelector:sel]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(cls, sel);
+}
+
+static BOOL TEFrontmostStatusBarInfo(BOOL *outHidden, NSInteger *outStyle,
+                                     UIColor **outColor, CGFloat *outAlpha) {
+    id mgr = TESBStatusBarManagerInstance2();
+    if (!mgr) return NO;
+    SEL hiddenSel = NSSelectorFromString(@"isFrontmostStatusBarHidden");
+    if (![mgr respondsToSelector:hiddenSel]) return NO;
+    BOOL hidden = ((BOOL (*)(id, SEL))objc_msgSend)(mgr, hiddenSel);
+    NSInteger style = -1;
+    UIColor *color = nil;
+    CGFloat alpha = 1.0;
+    SEL reqSel = NSSelectorFromString(@"frontmostStatusBarStyleRequest");
+    if ([mgr respondsToSelector:reqSel]) {
+        id req = ((id (*)(id, SEL))objc_msgSend)(mgr, reqSel);
+        if (req) {
+            SEL s = NSSelectorFromString(@"style");
+            if ([req respondsToSelector:s]) style = ((NSInteger (*)(id, SEL))objc_msgSend)(req, s);
+            s = NSSelectorFromString(@"foregroundColor");
+            if ([req respondsToSelector:s]) {
+                id c = ((id (*)(id, SEL))objc_msgSend)(req, s);
+                if ([c isKindOfClass:[UIColor class]]) color = (UIColor *)c;
+            }
+            s = NSSelectorFromString(@"foregroundAlpha");
+            if ([req respondsToSelector:s]) alpha = ((CGFloat (*)(id, SEL))objc_msgSend)(req, s);
+        }
+    }
+    if (outHidden) *outHidden = hidden;
+    if (outStyle) *outStyle = style;
+    if (outColor) *outColor = color;
+    if (outAlpha) *outAlpha = alpha;
+    return YES;
+}
+
+static NSString *TEColorSignature(UIColor *c) {
+    if (![c isKindOfClass:[UIColor class]]) return @"nil";
+    CGFloat r = 0.0, g = 0.0, b = 0.0, a = 0.0;
+    if ([c getRed:&r green:&g blue:&b alpha:&a]) {
+        return [NSString stringWithFormat:@"%.2f,%.2f,%.2f,%.2f", r, g, b, a];
+    }
+    CGFloat w = 0.0;
+    if ([c getWhite:&w alpha:&a]) return [NSString stringWithFormat:@"w%.2f,%.2f", w, a];
+    return [c description] ?: @"?";
+}
+
+static NSString *gTELastAppliedSBSig = nil;
+
+static NSString *TECurrentSBSignature(void) {
+    BOOL cover = TEOverlayCoverSheetPresented();
+    return [NSString stringWithFormat:@"v%d|c%@|cv%d|sh%@|%.1f,%.1f",
+            (int)gTEStatusBarTimeVisible, TEColorSignature(gTEStatusBarTimeTextColor), (int)cover,
+            TEColorSignature(gTEStatusBarTimeShadowColor),
+            gTEStatusBarTimeShadowOffset.width, gTEStatusBarTimeShadowOffset.height];
+}
+
 static void TEUpdateStatusBarTimeState(void) {
+    BOOL cover = TEOverlayCoverSheetPresented();
+    UIWindowScene *sbScene = nil;
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if ([sc isKindOfClass:[UIWindowScene class]]) {
+            sbScene = (UIWindowScene *)sc;
+            break;
+        }
+    }
+
+    BOOL hidden = YES;
+    NSInteger style = -1;
+    UIColor *fgColor = nil;
+    CGFloat fgAlpha = 1.0;
+    BOOL fromMgr = TEFrontmostStatusBarInfo(&hidden, &style, &fgColor, &fgAlpha);
+    if (fromMgr) {
+        // SpringBoard 的 SBStatusBarManager 记录当前最前台 App/场景的状态栏样式与显隐
+        BOOL visible = !hidden && fgAlpha > 0.01;
+        UIColor *textColor = nil;
+        if (cover) {
+            textColor = [UIColor whiteColor];
+        } else if (fgColor && TEUIColorUsable(fgColor)) {
+            textColor = fgColor;
+        } else {
+            textColor = (style == 1) ? [UIColor whiteColor] : [UIColor blackColor];
+        }
+        gTEStatusBarTimeVisible = visible;
+        gTEStatusBarTimeWindowLevel = UIWindowLevelStatusBar;
+        if (sbScene != gTEStatusBarTimeWindowScene) {
+            [sbScene retain];
+            [gTEStatusBarTimeWindowScene release];
+            gTEStatusBarTimeWindowScene = sbScene;
+        }
+        [textColor retain];
+        [gTEStatusBarTimeTextColor release];
+        gTEStatusBarTimeTextColor = textColor;
+        if (gTEStatusBarTimeShadowColor) { [gTEStatusBarTimeShadowColor release]; gTEStatusBarTimeShadowColor = nil; }
+        gTEStatusBarTimeShadowOffset = CGSizeZero;
+        TEWriteDiagState("sbm");
+        return;
+    }
+
     UIView *cached = gTEStatusBarTimeView;
     if (cached && (!TEStatusBarTimeViewLooksValid(cached) || !TEViewVisibleForStatusBar(cached))) {
         [gTEStatusBarTimeView release];
@@ -3318,27 +3425,15 @@ static void TEUpdateStatusBarTimeState(void) {
 
     UIView *v = gTEStatusBarTimeView;
     if (!v) {
-        // 前台是第三方 App 时，SpringBoard 自己的 UIStatusBarWindow 可能隐藏；
-        // 此时回退到当前场景的 UIStatusBarManager 状态（样式 / 是否隐藏）。
-        UIWindowScene *sbScene = nil;
-        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-            if ([sc isKindOfClass:[UIWindowScene class]]) {
-                sbScene = (UIWindowScene *)sc;
-                break;
-            }
-        }
         UIStatusBarManager *mgr = sbScene ? sbScene.statusBarManager : nil;
-        BOOL cover = TEOverlayCoverSheetPresented();
-        BOOL hidden = YES;
+        BOOL hidden2 = YES;
         UIColor *textColor = nil;
         if (mgr) {
-            hidden = mgr.isStatusBarHidden || (mgr.statusBarFrame.size.height <= 0.5);
+            hidden2 = mgr.isStatusBarHidden || (mgr.statusBarFrame.size.height <= 0.5);
             textColor = (mgr.statusBarStyle == UIStatusBarStyleLightContent) ? [UIColor whiteColor] : [UIColor blackColor];
         }
-        if (cover) {
-            textColor = [UIColor whiteColor];
-        }
-        gTEStatusBarTimeVisible = (mgr != nil) && !hidden;
+        if (cover) textColor = [UIColor whiteColor];
+        gTEStatusBarTimeVisible = (mgr != nil) && !hidden2;
         gTEStatusBarTimeWindowLevel = UIWindowLevelStatusBar;
         if (sbScene != gTEStatusBarTimeWindowScene) {
             [sbScene retain];
@@ -3376,8 +3471,7 @@ static void TEUpdateStatusBarTimeState(void) {
     CGSize shadowOffset = TEViewShadowOffsetValue(v);
     if (fabs(shadowOffset.width) > 8.0 || fabs(shadowOffset.height) > 8.0) shadowOffset = CGSizeZero;
 
-    // 锁屏 / 通知中心（CoverSheet）页面以大号白色时钟为主视觉，悬浮文字统一跟随为白色
-    if (TEOverlayCoverSheetPresented()) {
+    if (cover) {
         textColor = [UIColor whiteColor];
         shadowColor = nil;
         shadowOffset = CGSizeZero;
@@ -3402,7 +3496,8 @@ static void TEApplyStatusBarTimeStyleToLabel(UILabel *label) {
 
 static void TESyncOverlayWindowWithStatusBar(UIWindow *window) {
     if (!window) return;
-    CGFloat level = UIWindowLevelStatusBar + 10.0;
+    // 1100: 高于 CoverSheet(1050) 与 ControlCenter(1080)，确保锁屏/通知中心也能显示
+    CGFloat level = 1100.0;
     if (gTEStatusBarTimeWindowLevel > 0.0) {
         level = MAX(level, gTEStatusBarTimeWindowLevel + 1.0);
     }
@@ -3486,7 +3581,7 @@ static void TECreateOverlayIfNeeded(TEStatusOverlayKind kind, UIWindowScene *sce
     CGPoint origin = TEOverlaySavedOrigin(kind);
     UIWindow *window = [[UIWindow alloc] initWithFrame:CGRectMake(origin.x, origin.y, 10.0, 10.0)];
     window.windowScene = scene;
-    window.windowLevel = UIWindowLevelStatusBar + 10.0;
+    window.windowLevel = 1100.0;
     window.backgroundColor = [UIColor clearColor];
     window.opaque = NO;
     window.userInteractionEnabled = NO;
@@ -3521,11 +3616,49 @@ static void TECreateOverlayIfNeeded(TEStatusOverlayKind kind, UIWindowScene *sce
     }
 }
 
+static BOOL gTENetOverlayDesiredVisible = NO;
+static BOOL gTEBatteryOverlayDesiredVisible = NO;
+static BOOL gTEChargeOverlayDesiredVisible = NO;
+
+static void TESetOverlayVisible(TEStatusOverlayKind kind, UIWindow *window, BOOL visible) {
+    if (!window) return;
+    BOOL *slot = NULL;
+    switch (kind) {
+        case TEStatusOverlayKindNetwork: slot = &gTENetOverlayDesiredVisible; break;
+        case TEStatusOverlayKindBattery: slot = &gTEBatteryOverlayDesiredVisible; break;
+        case TEStatusOverlayKindCharge: slot = &gTEChargeOverlayDesiredVisible; break;
+    }
+    if (!slot) return;
+    *slot = visible;
+    if (visible) {
+        if (window.hidden) {
+            window.alpha = 0.0;
+            window.hidden = NO;
+        }
+        if (window.alpha < 0.999) {
+            [UIView animateWithDuration:0.22 delay:0.0
+                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                             animations:^{ window.alpha = 1.0; }
+                             completion:nil];
+        }
+    } else {
+        if (window.hidden) return;
+        [UIView animateWithDuration:0.18 delay:0.0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{ window.alpha = 0.0; }
+                         completion:^(BOOL finished) {
+            if (!(*slot)) {
+                window.hidden = YES;
+                window.alpha = 0.0;
+            }
+        }];
+    }
+}
+
 static void TERenderOverlay(UIWindow *window, UILabel *label, NSString *text,
                             CGFloat fontSize, int weightLevel, BOOL visible,
                             BOOL multiline, CGPoint origin) {
     if (!window || !label) return;
-    window.hidden = !visible;
     if (!visible) return;
 
     TESyncOverlayWindowWithStatusBar(window);
@@ -3779,10 +3912,8 @@ static void TEUpdateNetworkOverlay(UIWindowScene *scene) {
     BOOL cover = TEOverlayCoverSheetPresented();
     BOOL showOnLock = TEPrefBool(kNetSpeedShowOnLockKey, YES);
     BOOL visible = enabled && (cover ? showOnLock : gTEStatusBarTimeVisible);
-    if (!visible) {
-        window.hidden = YES;
-        return;
-    }
+    TESetOverlayVisible(TEStatusOverlayKindNetwork, window, visible);
+    if (!visible) return;
     CGFloat fontSize = (CGFloat)TEOverlayFontSizePref(kNetSpeedFontSizeKey);
     int weight = TEOverlayWeightPref(kNetSpeedWeightKey, kNetSpeedBoldKey);
     BOOL multiline = (TEPrefInt(kNetSpeedLayoutKey, 0) == 0);
@@ -3799,10 +3930,8 @@ static void TEUpdateBatteryOverlay(UIWindowScene *scene, TEBatteryMetrics metric
     BOOL cover = TEOverlayCoverSheetPresented();
     BOOL showOnLock = TEPrefBool(kBatteryInfoShowOnLockKey, YES);
     BOOL visible = enabled && (cover ? showOnLock : gTEStatusBarTimeVisible);
-    if (!visible) {
-        window.hidden = YES;
-        return;
-    }
+    TESetOverlayVisible(TEStatusOverlayKindBattery, window, visible);
+    if (!visible) return;
     CGFloat fontSize = (CGFloat)TEOverlayFontSizePref(kBatteryInfoFontSizeKey);
     int weight = TEOverlayWeightPref(kBatteryInfoWeightKey, kBatteryInfoBoldKey);
     BOOL multiline = (TEPrefInt(kBatteryInfoLayoutKey, 0) == 0);
@@ -3820,14 +3949,73 @@ static void TEUpdateChargeOverlay(UIWindowScene *scene, TEBatteryMetrics metrics
     UIWindow *window = TEExistingOverlayWindow(TEStatusOverlayKindCharge);
     UILabel *label = TEExistingOverlayLabel(TEStatusOverlayKindCharge);
     if (!window || !label) return;
-    if (!visible) {
-        window.hidden = YES;
-        return;
-    }
+    TESetOverlayVisible(TEStatusOverlayKindCharge, window, visible);
+    if (!visible) return;
     CGFloat fontSize = (CGFloat)TEOverlayFontSizePref(kChargePowerFontSizeKey);
     int weight = TEOverlayWeightPref(kChargePowerWeightKey, kChargePowerBoldKey);
     TERenderOverlay(window, label, TEChargeOverlayText(metrics), fontSize, weight, YES, NO,
                     TEOverlaySavedOrigin(TEStatusOverlayKindCharge));
+}
+
+static NSMutableArray *gTETraceLines = nil;
+static NSTimeInterval gTETraceStart = 0;
+static NSString *gTETraceLastKey = nil;
+
+static void TETraceTick(void) {
+    NSTimeInterval now = CACurrentMediaTime();
+    if (!gTETraceLines) {
+        gTETraceLines = [[NSMutableArray alloc] init];
+        gTETraceStart = now;
+    }
+    if (now - gTETraceStart > 45.0) return;
+    BOOL hidden = YES;
+    NSInteger style = -1;
+    UIColor *c = nil;
+    CGFloat a = -1.0;
+    TEFrontmostStatusBarInfo(&hidden, &style, &c, &a);
+    BOOL cover = TEOverlayCoverSheetPresented();
+    UIView *tv = gTEStatusBarTimeView;
+    float pres = -1.0f;
+    if (tv) {
+        CALayer *pl = tv.layer.presentationLayer;
+        pres = pl ? (float)pl.opacity : (tv.hidden ? 0.0f : 1.0f);
+    }
+    NSString *key = [NSString stringWithFormat:@"%d|%ld|%d|%.2f|%d|%d|%d|%.2f|%d|%d",
+                     (int)hidden, (long)style, c ? 1 : 0, a, (int)cover, (int)gTEStatusBarTimeVisible,
+                     tv ? 1 : 0, pres, (int)(gTENetOverlayWindow ? gTENetOverlayWindow.hidden : 1),
+                     (int)gTENetOverlayDesiredVisible];
+    if (gTETraceLastKey && [key isEqualToString:gTETraceLastKey]) return;
+    [gTETraceLastKey release];
+    gTETraceLastKey = [key copy];
+    NSString *line = [NSString stringWithFormat:
+        @"t=%.2f hid=%d st=%ld col=%@ a=%.2f cov=%d sbvis=%d tv=%d pres=%.2f netH=%d netA=%.2f netDes=%d batH=%d batA=%.2f",
+        now - gTETraceStart, (int)hidden, (long)style, c ? TEColorSignature(c) : @"nil", a, (int)cover,
+        (int)gTEStatusBarTimeVisible, tv ? 1 : 0, pres,
+        (int)(gTENetOverlayWindow ? gTENetOverlayWindow.hidden : 1),
+        gTENetOverlayWindow ? gTENetOverlayWindow.alpha : -1.0, (int)gTENetOverlayDesiredVisible,
+        (int)(gTEBatteryOverlayWindow ? gTEBatteryOverlayWindow.hidden : 1),
+        gTEBatteryOverlayWindow ? gTEBatteryOverlayWindow.alpha : -1.0];
+    [gTETraceLines addObject:line];
+    if (gTETraceLines.count > 200) [gTETraceLines removeObjectAtIndex:0];
+    NSString *all = [gTETraceLines componentsJoinedByString:@"\n"];
+    CFPreferencesSetAppValue(CFSTR("__teTrace"), (__bridge CFStringRef)all, (__bridge CFStringRef)kTEPrefsDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
+}
+
+static void TECommitStatusBarSignature(void) {
+    NSString *sig = TECurrentSBSignature();
+    [gTELastAppliedSBSig release];
+    gTELastAppliedSBSig = [sig copy];
+}
+
+static void TEOverlayTick(void);
+
+static void TECheckStatusBarChange(void) {
+    TETraceTick();
+    TEUpdateStatusBarTimeState();
+    NSString *sig = TECurrentSBSignature();
+    if (gTELastAppliedSBSig && [sig isEqualToString:gTELastAppliedSBSig]) return;
+    TEOverlayTick();
 }
 
 static void TEOverlayTick(void) {
@@ -3847,6 +4035,7 @@ static void TEOverlayTick(void) {
     TEUpdateNetworkOverlay(scene);
     TEUpdateBatteryOverlay(scene, metrics);
     TEUpdateChargeOverlay(scene, metrics);
+    TECommitStatusBarSignature();
 }
 
 static void TEStartStatusOverlayServices(void) {
@@ -3859,6 +4048,22 @@ static void TEStartStatusOverlayServices(void) {
         (void)token;
         CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
         TEOverlayTick();
+    });
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (gTEStatusCheckTimer) return;
+        gTEStatusCheckTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        if (!gTEStatusCheckTimer) return;
+        dispatch_source_set_timer(gTEStatusCheckTimer,
+                                  dispatch_time(DISPATCH_TIME_NOW, 0),
+                                  (uint64_t)(0.05 * NSEC_PER_SEC),
+                                  (uint64_t)(0.01 * NSEC_PER_SEC));
+        dispatch_source_set_event_handler(gTEStatusCheckTimer, ^{
+            TECheckStatusBarChange();
+        });
+        dispatch_resume(gTEStatusCheckTimer);
+        TECheckStatusBarChange();
     });
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
