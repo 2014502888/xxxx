@@ -4846,6 +4846,68 @@ static void TERegisterRespringListener(void) {
     });
 }
 
+static void TEDebugDumpViewTree(UIView *v, UIWindow *win, int depth, NSInteger *budget, int *lines) {
+    if (!v || depth > 5 || !budget || *budget <= 0 || !lines || *lines > 180) return;
+    (*budget)--;
+    (*lines)++;
+    CGRect r = CGRectZero;
+    @try { r = [v convertRect:v.bounds toView:win]; } @catch (__unused NSException *e) {}
+    NSString *txt = @"";
+    id t = TEViewTextValue(v);
+    if ([t isKindOfClass:[NSString class]]) {
+        NSString *s = [(NSString *)t stringByReplacingOccurrencesOfString:@"\n" withString:@"\\n"];
+        if (s.length > 24) s = [s substringToIndex:24];
+        txt = [NSString stringWithFormat:@" text='%@'", s];
+    }
+    NSLog(@"[TEDBG] %@cls=%@ f=(%.1f,%.1f %.1fx%.1f) h=%d a=%.2f clip=%d lvl=%.0f%@",
+          depth == 0 ? @"  " : (depth == 1 ? @"    " : (depth == 2 ? @"      " : @"        ")),
+          NSStringFromClass([v class]) ?: @"?",
+          r.origin.x, r.origin.y, r.size.width, r.size.height,
+          (int)v.hidden, (double)v.alpha, (int)v.clipsToBounds, (double)v.window.windowLevel, txt);
+    for (UIView *sub in v.subviews) {
+        if (*budget <= 0 || *lines > 180) break;
+        TEDebugDumpViewTree(sub, win, depth + 1, budget, lines);
+    }
+}
+
+static void TEDebugDumpStatusBars(NSString *tag) {
+    NSLog(@"[TEDBG] ==== %@ ====", tag);
+    NSArray<UIWindow *> *wins = TEAllWindowsIncludingScenes();
+    for (UIWindow *w in wins) {
+        if (!w || ![w isKindOfClass:[UIWindow class]]) continue;
+        NSLog(@"[TEDBG] WIN cls=%@ lvl=%.0f f=(%.0f,%.0f %.0fx%.0f) h=%d a=%.3f root=%@ scene=%@",
+              NSStringFromClass([w class]) ?: @"?",
+              (double)w.windowLevel, w.frame.origin.x, w.frame.origin.y, w.frame.size.width, w.frame.size.height,
+              (int)w.hidden, (double)w.alpha, NSStringFromClass([w.rootViewController class]) ?: @"nil",
+              NSStringFromClass([w.windowScene class]) ?: @"nil");
+    }
+    for (UIWindow *w in wins) {
+        if (!w || ![w isKindOfClass:[UIWindow class]]) continue;
+        NSString *cls = NSStringFromClass([w class]) ?: @"";
+        if ([cls rangeOfString:@"StatusBar"].location != NSNotFound ||
+            [cls rangeOfString:@"SceneLayout"].location != NSNotFound ||
+            [cls rangeOfString:@"CoverSheet"].location != NSNotFound ||
+            w.windowLevel >= UIWindowLevelStatusBar - 1.0) {
+            NSLog(@"[TEDBG] --- TREE %@ lvl=%.0f ---", cls, (double)w.windowLevel);
+            NSInteger budget = 120;
+            int lines = 0;
+            TEDebugDumpViewTree(w, w, 0, &budget, &lines);
+        }
+    }
+}
+
+static void TEInstallDebugDumpSchedule(void) {
+    static BOOL sDone = NO;
+    if (sDone) return;
+    sDone = YES;
+    for (int i = 0; i < 12; i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((1.2 + i * 2.0) * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            TEDebugDumpStatusBars([NSString stringWithFormat:@"auto%d", i]);
+        });
+    }
+}
+
 %ctor {
     @autoreleasepool {
         NSString *bid = [NSBundle mainBundle].bundleIdentifier ?: @"";
@@ -4859,6 +4921,7 @@ static void TERegisterRespringListener(void) {
             TEInstallSpringBoardFeatureHooks();
             TEInstallStatusOverlayHooks();
             TEStartStatusOverlayServices();
+            TEInstallDebugDumpSchedule();
 
             // 部分框架类加载略晚，补扫（已 hook 的会跳过）
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
