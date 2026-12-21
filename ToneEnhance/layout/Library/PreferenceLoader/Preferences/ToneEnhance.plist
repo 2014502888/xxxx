@@ -18,10 +18,10 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>截图</string>
 			<key>footerText</key>
 			<string>截图时关闭相机音效、闪屏和左下角预览，只保留震动提示。震动强度以 5 档（最强单次震动）为最轻，6~10 档每档多叠加一次强震，默认 7 档；改动立即生效，无需注销 SpringBoard。</string>
+			<key>label</key>
+			<string>截图</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -38,16 +38,16 @@
 		<dict>
 			<key>cell</key>
 			<string>PSLinkListCell</string>
-			<key>detail</key>
-			<string>PSListItemsController</string>
-			<key>label</key>
-			<string>震动强度</string>
-			<key>defaults</key>
-			<string>com.chinapost.toneenhance</string>
-			<key>key</key>
-			<string>shotVibrationLevel</string>
 			<key>default</key>
 			<integer>7</integer>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>key</key>
+			<string>shotVibrationLevel</string>
+			<key>label</key>
+			<string>震动强度</string>
 			<key>validTitles</key>
 			<array>
 				<string>5 档 · 单次强震（最轻）</string>
@@ -70,10 +70,10 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>锁屏手势</string>
 			<key>footerText</key>
 			<string>双击空白处锁屏；锁屏界面和下拉通知栏/通知中心空白处双击同样熄屏；点击桌面底部翻页点区域也可锁屏，翻页点隐藏时同样生效。</string>
+			<key>label</key>
+			<string>锁屏手势</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -114,10 +114,10 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>系统功能</string>
 			<key>footerText</key>
 			<string>以下功能默认开启；部分与桌面布局相关的功能（负一屏、下拉搜索、资源库、Dock 透明、图标小点等）修改后需要注销 SpringBoard 生效。</string>
+			<key>label</key>
+			<string>系统功能</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -266,10 +266,10 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>横条与文件夹</string>
 			<key>footerText</key>
 			<string>隐藏底部横条只隐藏视觉显示，不改动手势逻辑；是否需要二次上滑确认完全由系统原生机制和 App 自身申请决定。以上功能修改后建议注销 SpringBoard 生效。</string>
+			<key>label</key>
+			<string>横条与文件夹</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -322,10 +322,10 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>锁屏相机与状态栏</string>
 			<key>footerText</key>
 			<string>禁用左滑相机后，锁屏主界面向左滑完全无反应（不再进入相机页面，也不会出现页面滑动/回弹）；隐藏返回导航会去掉应用间跳转后左上角“返回前一个 App”的文字；状态栏相机/麦克风提示点与控制中心顶部“相机/麦克风，最近”使用记录独立控制。以上功能修改后建议注销 SpringBoard 生效。</string>
+			<key>label</key>
+			<string>锁屏相机与状态栏</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -378,10 +378,10 @@
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>当前设置摘要加载中…</string>
 			<key>label</key>
 			<string>状态栏网速</string>
-			<key>footerText</key>
-			<string>当前：字号 12 ｜ 粗细 5/10（常规） ｜ 位置 X=6 Y=2。点下方按钮调整，约 1 秒内实时生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -410,16 +410,16 @@
 		<dict>
 			<key>cell</key>
 			<string>PSLinkListCell</string>
-			<key>detail</key>
-			<string>PSListItemsController</string>
-			<key>label</key>
-			<string>网速显示方式</string>
-			<key>defaults</key>
-			<string>com.chinapost.toneenhance</string>
-			<key>key</key>
-			<string>netSpeedLayout</string>
 			<key>default</key>
 			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>key</key>
+			<string>netSpeedLayout</string>
+			<key>label</key>
+			<string>网速显示方式</string>
 			<key>validTitles</key>
 			<array>
 				<string>两行显示（上行在上、下载在下）</string>
@@ -444,92 +444,36 @@
 			<string>对调上行/下载顺序</string>
 		</dict>
 		<dict>
+			<key>action</key>
+			<string>te_netStyleEdit</string>
 			<key>cell</key>
 			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_netFontMinus</string>
 			<key>label</key>
-			<string>字号减小（-1）</string>
+			<string>位置 / 字号 / 加粗（点此打开调节面板）</string>
 		</dict>
 		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_netFontPlus</string>
-			<key>label</key>
-			<string>字号增大（+1）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_netWeightMinus</string>
-			<key>label</key>
-			<string>粗细调细（-1 档）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_netWeightPlus</string>
-			<key>label</key>
-			<string>粗细调粗（+1 档）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_netPosLeft</string>
-			<key>label</key>
-			<string>位置左移（-4）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_netPosRight</string>
-			<key>label</key>
-			<string>位置右移（+4）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_netPosUp</string>
-			<key>label</key>
-			<string>位置上移（-4）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_netPosDown</string>
-			<key>label</key>
-			<string>位置下移（+4）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
 			<key>action</key>
 			<string>te_netUpPrefixEdit</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>上行前缀：↑ （点此修改）</string>
 		</dict>
 		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
 			<key>action</key>
 			<string>te_netDownPrefixEdit</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>下载前缀：↓ （点此修改）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>当前设置摘要加载中…</string>
 			<key>label</key>
 			<string>电池温度与实时电流</string>
-			<key>footerText</key>
-			<string>当前：字号 12 ｜ 粗细 5/10（常规） ｜ 位置 X=6 Y=34。温度单位 ℃，电流单位 mA，超过 1000mA 自动换算为 A；点下方按钮调整，约 1 秒内实时生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -558,16 +502,16 @@
 		<dict>
 			<key>cell</key>
 			<string>PSLinkListCell</string>
-			<key>detail</key>
-			<string>PSListItemsController</string>
-			<key>label</key>
-			<string>温度电流显示方式</string>
-			<key>defaults</key>
-			<string>com.chinapost.toneenhance</string>
-			<key>key</key>
-			<string>batteryInfoLayout</string>
 			<key>default</key>
 			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>detail</key>
+			<string>PSListItemsController</string>
+			<key>key</key>
+			<string>batteryInfoLayout</string>
+			<key>label</key>
+			<string>温度电流显示方式</string>
 			<key>validTitles</key>
 			<array>
 				<string>两行显示（温度在上、电流在下）</string>
@@ -592,92 +536,36 @@
 			<string>对调温度/电流顺序</string>
 		</dict>
 		<dict>
+			<key>action</key>
+			<string>te_battStyleEdit</string>
 			<key>cell</key>
 			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_battFontMinus</string>
 			<key>label</key>
-			<string>字号减小（-1）</string>
+			<string>位置 / 字号 / 加粗（点此打开调节面板）</string>
 		</dict>
 		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_battFontPlus</string>
-			<key>label</key>
-			<string>字号增大（+1）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_battWeightMinus</string>
-			<key>label</key>
-			<string>粗细调细（-1 档）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_battWeightPlus</string>
-			<key>label</key>
-			<string>粗细调粗（+1 档）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_battPosLeft</string>
-			<key>label</key>
-			<string>位置左移（-4）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_battPosRight</string>
-			<key>label</key>
-			<string>位置右移（+4）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_battPosUp</string>
-			<key>label</key>
-			<string>位置上移（-4）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_battPosDown</string>
-			<key>label</key>
-			<string>位置下移（+4）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
 			<key>action</key>
 			<string>te_battTempPrefixEdit</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>温度前缀：温度 （点此修改）</string>
 		</dict>
 		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
 			<key>action</key>
 			<string>te_battCurrentPrefixEdit</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>电流前缀：电流 （点此修改）</string>
 		</dict>
 		<dict>
 			<key>cell</key>
 			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>当前设置摘要加载中…</string>
 			<key>label</key>
 			<string>充电瓦数</string>
-			<key>footerText</key>
-			<string>当前：字号 12 ｜ 粗细 5/10（常规） ｜ 位置 X=356 Y=2。接入电源时自动显示充电功率（W），拔掉电源自动隐藏；点下方按钮调整，约 1 秒内实时生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -704,76 +592,60 @@
 			<string>锁屏与通知中心显示</string>
 		</dict>
 		<dict>
+			<key>action</key>
+			<string>te_chargeStyleEdit</string>
 			<key>cell</key>
 			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_chargeFontMinus</string>
 			<key>label</key>
-			<string>字号减小（-1）</string>
+			<string>位置 / 字号 / 加粗（点此打开调节面板）</string>
 		</dict>
 		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_chargeFontPlus</string>
-			<key>label</key>
-			<string>字号增大（+1）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_chargeWeightMinus</string>
-			<key>label</key>
-			<string>粗细调细（-1 档）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_chargeWeightPlus</string>
-			<key>label</key>
-			<string>粗细调粗（+1 档）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_chargePosLeft</string>
-			<key>label</key>
-			<string>位置左移（-4）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_chargePosRight</string>
-			<key>label</key>
-			<string>位置右移（+4）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_chargePosUp</string>
-			<key>label</key>
-			<string>位置上移（-4）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
-			<key>action</key>
-			<string>te_chargePosDown</string>
-			<key>label</key>
-			<string>位置下移（+4）</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSButtonCell</string>
 			<key>action</key>
 			<string>te_chargePrefixEdit</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
 			<key>label</key>
 			<string>充电前缀：充电 （点此修改）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>当前设置摘要加载中…</string>
+			<key>label</key>
+			<string>自定义时间</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>timeOverlayEnabled</string>
+			<key>label</key>
+			<string>显示自定义时间（格式五）</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>timeOverlayShowOnLockScreen</string>
+			<key>label</key>
+			<string>锁屏与通知中心显示</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>te_timeStyleEdit</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>位置 / 字号 / 加粗（点此打开调节面板）</string>
 		</dict>
 	</array>
 </dict>
