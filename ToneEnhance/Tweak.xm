@@ -3122,22 +3122,6 @@ static BOOL TEStatusBarTimeViewLooksValid(UIView *v) {
 
 static int gTEDiagSBStateCount = 0;
 
-static void TEDiagAddMethods(NSString *label, Class cls, BOOL classMethods, NSString *filter, NSMutableString *s) {
-    if (!cls) return;
-    Class meta = classMethods ? object_getClass(cls) : cls;
-    unsigned int mc = 0;
-    Method *ml = class_copyMethodList(meta, &mc);
-    NSMutableString *out = [NSMutableString string];
-    for (unsigned int i = 0; i < mc; i++) {
-        NSString *mn = NSStringFromSelector(method_getName(ml[i]));
-        if (!filter || [mn rangeOfString:filter options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            [out appendFormat:@"%@ ", mn];
-        }
-    }
-    free(ml);
-    [s appendFormat:@"%@ %@: %@\n", label, NSStringFromClass(cls), out];
-}
-
 static void TEDiagDumpSBState(void) {
     gTEDiagSBStateCount++;
     int diagTick = gTEDiagSBStateCount;
