@@ -6264,17 +6264,24 @@ static void TEOverlayTick(void) {
     TECommitStatusBarSignature();
 }
 
+static BOOL TEViewIsInOurHostWindow(id v) {
+    // v2.7.43: 只处理「我们宿主状态栏所在窗口」里的原生时钟；控制中心等其它窗口自己那套状态栏时钟一律不碰
+    UIView *uv = (UIView *)v;
+    UIWindow *vw = uv.window;
+    if (!vw) return NO;
+    UIWindow *hw = gTEOverlayHostView ? gTEOverlayHostView.window : nil;
+    if (hw) return (vw == hw);
+    NSString *vwc = NSStringFromClass([vw class]) ?: @"";
+    return ([vwc rangeOfString:@"StatusBarWindow"].location != NSNotFound ||
+            [vwc rangeOfString:@"SwitcherWindow"].location != NSNotFound);
+}
+
 static void TEForceNativeClockHiddenIfNeeded(id self) {
     if (!self || !gTETimeFeatureEnabled) return;
     id t = TEViewTextValue(self);
     if (![t isKindOfClass:[NSString class]]) return;
     if (!TETextLooksLikeStatusBarClock(t)) return;
-    {
-        UIWindow *vw = ((UIView *)self).window;
-        NSString *vwc = vw ? (NSStringFromClass([vw class]) ?: @"") : @"";
-        // v2.7.41: 控制中心窗口里自己那套状态栏的时钟不要隐藏，控制中心内保持原生时间显示
-        if ([vwc rangeOfString:@"ControlCenter"].location != NSNotFound || [vwc rangeOfString:@"CCUI"].location != NSNotFound) return;
-    }
+    if (!TEViewIsInOurHostWindow(self)) return;
     TENativeClockEntryForView(self, YES);
     SEL setC = NSSelectorFromString(@"setTextColor:");
     if ([self respondsToSelector:setC]) {
@@ -6294,14 +6301,7 @@ static void TEStatusBarStringSetTextColorHook(id self, SEL _cmd, id color) {
     if (gTETimeFeatureEnabled) {
         id t = TEViewTextValue(self);
         if ([t isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(t)) {
-            {
-                UIWindow *vw = ((UIView *)self).window;
-                NSString *vwc = vw ? (NSStringFromClass([vw class]) ?: @"") : @"";
-                if ([vwc rangeOfString:@"ControlCenter"].location != NSNotFound || [vwc rangeOfString:@"CCUI"].location != NSNotFound) {
-                    ((void (*)(id, SEL, id))orig)(self, _cmd, color);
-                    return;
-                }
-            }
+            if (!TEViewIsInOurHostWindow(self)) { ((void (*)(id, SEL, id))orig)(self, _cmd, color); return; }
             TENativeClockEntryForView(self, YES);
             ((void (*)(id, SEL, id))orig)(self, _cmd, [UIColor clearColor]);
             return;
