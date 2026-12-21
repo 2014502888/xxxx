@@ -3142,169 +3142,6 @@ static BOOL TEStatusBarTimeViewLooksValid(UIView *v) {
     return NO;
 }
 
-static id TESBStatusBarManagerInstance(void) {
-    Class cls = NSClassFromString(@"SBStatusBarManager");
-    if (!cls) return nil;
-    NSArray *sels = @[@"sharedInstance", @"sharedManager", @"defaultManager", @"mainManager"];
-    for (NSString *sn in sels) {
-        SEL sel = NSSelectorFromString(sn);
-        if ([cls respondsToSelector:sel]) {
-            return ((id (*)(id, SEL))objc_msgSend)(cls, sel);
-        }
-    }
-    return nil;
-}
-
-static void TEAppendObjectDetail(NSMutableString *out, id obj, NSString *label) {
-    if (!out) return;
-    [out appendFormat:@"\n  %@=%@ cls=%@\n", label, obj, obj ? NSStringFromClass([obj class]) : @"nil"];
-    Class c = obj ? [obj class] : Nil;
-    if (!c) return;
-    unsigned int n = 0;
-    Method *ms = class_copyMethodList(c, &n);
-    NSMutableArray *msn = [NSMutableArray array];
-    for (unsigned int i = 0; i < n && i < 60; i++) {
-        NSString *sn = NSStringFromSelector(method_getName(ms[i]));
-        if ([sn rangeOfString:@"style" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [sn rangeOfString:@"color" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [sn rangeOfString:@"hidden" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [sn rangeOfString:@"alpha" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [sn rangeOfString:@"request" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [sn rangeOfString:@"setting" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [sn rangeOfString:@"style" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-            [msn addObject:sn];
-        }
-    }
-    if (ms) free(ms);
-    [out appendFormat:@"    M: %@\n", [msn componentsJoinedByString:@", "]];
-    objc_property_t *ps = class_copyPropertyList(c, &n);
-    NSMutableArray *pns = [NSMutableArray array];
-    for (unsigned int i = 0; i < n && i < 60; i++) {
-        const char *pn = property_getName(ps[i]);
-        if (pn) [pns addObject:[NSString stringWithUTF8String:pn]];
-    }
-    if (ps) free(ps);
-    [out appendFormat:@"    P: %@\n", [pns componentsJoinedByString:@", "]];
-    Ivar *ivs = class_copyIvarList(c, &n);
-    NSMutableArray *ins = [NSMutableArray array];
-    for (unsigned int i = 0; i < n && i < 60; i++) {
-        const char *inm = ivar_getName(ivs[i]);
-        if (inm) [ins addObject:[NSString stringWithUTF8String:inm]];
-    }
-    if (ivs) free(ivs);
-    [out appendFormat:@"    I: %@\n", [ins componentsJoinedByString:@", "]];
-    if ([obj isKindOfClass:[NSObject class]]) {
-        NSArray *keys = @[@"style", @"legibilityStyle", @"foregroundColor", @"foregroundAlpha", @"overrideHeight"];
-        for (NSString *k in keys) {
-            SEL ks = NSSelectorFromString(k);
-            if ([obj respondsToSelector:ks]) {
-                id val = [obj valueForKey:k];
-                [out appendFormat:@"    %@=%@\n", k, val];
-            }
-        }
-    }
-}
-
-static void TEAppendSBStatusBarProbe(NSMutableString *out) {
-    Class cls = NSClassFromString(@"SBStatusBarManager");
-    [out appendFormat:@"SBStatusBarManager cls=%p\n", cls];
-    if (!cls) return;
-    unsigned int n = 0;
-    Method *cms = class_copyMethodList(object_getClass(cls), &n);
-    NSMutableArray *cmn = [NSMutableArray array];
-    for (unsigned int i = 0; i < n && i < 80; i++) cmn[cmn.count] = NSStringFromSelector(method_getName(cms[i]));
-    if (cms) free(cms);
-    [out appendFormat:@"  CM(%lu): %@\n", (unsigned long)cmn.count, [cmn componentsJoinedByString:@", "]];
-    id mgr = TESBStatusBarManagerInstance();
-    [out appendFormat:@"  inst=%p cls=%@\n", mgr, mgr ? NSStringFromClass([mgr class]) : @"nil"];
-    if (!mgr) return;
-    SEL sel = NSSelectorFromString(@"frontmostStatusBarStyleRequest");
-    if ([mgr respondsToSelector:sel]) {
-        id req = ((id (*)(id, SEL))objc_msgSend)(mgr, sel);
-        TEAppendObjectDetail(out, req, @"frontmostStatusBarStyleRequest");
-    } else [out appendFormat:@"  frontmostStatusBarStyleRequest MISSING\n"];
-    sel = NSSelectorFromString(@"isFrontmostStatusBarHidden");
-    if ([mgr respondsToSelector:sel]) {
-        BOOL h = ((BOOL (*)(id, SEL))objc_msgSend)(mgr, sel);
-        [out appendFormat:@"  isFrontmostStatusBarHidden=%d\n", (int)h];
-    } else [out appendFormat:@"  isFrontmostStatusBarHidden MISSING\n"];
-    sel = NSSelectorFromString(@"leadingStatusBarStyleRequest");
-    if ([mgr respondsToSelector:sel]) TEAppendObjectDetail(out, ((id (*)(id, SEL))objc_msgSend)(mgr, sel), @"leadingRequest");
-    sel = NSSelectorFromString(@"trailingStatusBarStyleRequest");
-    if ([mgr respondsToSelector:sel]) TEAppendObjectDetail(out, ((id (*)(id, SEL))objc_msgSend)(mgr, sel), @"trailingRequest");
-}
-
-static void TEDumpRuntimeInfo(void) {
-    NSMutableString *out = [NSMutableString string];
-    TEAppendSBStatusBarProbe(out);
-    NSArray *names = @[@"SBWindowScene", @"SBStatusBarManager", @"SBAppStatusBarSettings", @"SBSceneStatusBarManager", @"UIStatusBarManager"];
-    for (NSString *nm in names) {
-        Class cls = NSClassFromString(nm);
-        if (!cls) { [out appendFormat:@"\n## %@ MISSING\n", nm]; continue; }
-        [out appendFormat:@"\n## %@ super=%@\n", nm, NSStringFromClass(class_getSuperclass(cls))];
-        unsigned int n = 0;
-        Method *ms = class_copyMethodList(cls, &n);
-        NSMutableArray *selNames = [NSMutableArray array];
-        for (unsigned int i = 0; i < n; i++) {
-            NSString *sn = NSStringFromSelector(method_getName(ms[i]));
-            [selNames addObject:sn];
-        }
-        if (ms) free(ms);
-        [out appendFormat:@"  M(%lu): %@\n", (unsigned long)selNames.count, [selNames componentsJoinedByString:@", "]];
-        objc_property_t *ps = class_copyPropertyList(cls, &n);
-        NSMutableArray *pNames = [NSMutableArray array];
-        for (unsigned int i = 0; i < n; i++) {
-            const char *pn = property_getName(ps[i]);
-            if (pn) [pNames addObject:[NSString stringWithUTF8String:pn]];
-        }
-        if (ps) free(ps);
-        [out appendFormat:@"  P: %@\n", [pNames componentsJoinedByString:@", "]];
-    }
-    if (out.length > 26000) out = (NSMutableString *)[out substringToIndex:26000];
-    CFPreferencesSetAppValue(CFSTR("__teRuntime"), (__bridge CFStringRef)out, (__bridge CFStringRef)kTEPrefsDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
-}
-
-static void TEWriteDiagState(const char *branch) {
-    static NSTimeInterval sLastDiagWrite = 0.0;
-    NSTimeInterval diagNow = CACurrentMediaTime();
-    if (diagNow - sLastDiagWrite < 0.5) return;
-    sLastDiagWrite = diagNow;
-    NSMutableString *s = [NSMutableString string];
-    UIView *tv = gTEStatusBarTimeView;
-    [s appendFormat:@"%s vis=%d view=%@ win=%@ wlvl=%.0f color=%@\n", branch, (int)gTEStatusBarTimeVisible,
-     tv ? (NSStringFromClass([tv class]) ?: @"?") : @"nil",
-     tv.window ? (NSStringFromClass([tv.window class]) ?: @"?") : @"nil",
-     gTEStatusBarTimeWindowLevel, gTEStatusBarTimeTextColor];
-    TEAppendSBStatusBarProbe(s);
-    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
-        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
-        UIStatusBarManager *mgr = [(UIWindowScene *)sc statusBarManager];
-        [s appendFormat:@"SC %@ st=%ld hid=%d fr=%@\n", NSStringFromClass([sc class]) ?: @"?",
-         (long)mgr.statusBarStyle, (int)mgr.isStatusBarHidden, NSStringFromCGRect(mgr.statusBarFrame)];
-    }
-    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
-        NSString *wc = NSStringFromClass([w class]) ?: @"";
-        if ([wc rangeOfString:@"StatusBar"].location == NSNotFound) continue;
-        [s appendFormat:@"SBW %@ lvl=%.0f hid=%d a=%.2f subs=%lu\n", wc, w.windowLevel, (int)w.hidden, w.alpha, (unsigned long)w.subviews.count];
-        NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
-        NSInteger visited = 0;
-        while (stack.count && visited < 2000) {
-            UIView *v = [stack lastObject]; [stack removeLastObject]; visited++;
-            id t = TEViewTextValue(v);
-            if ([t isKindOfClass:[NSString class]] && TETextLooksLikeStatusBarClock(t)) {
-                [s appendFormat:@"  CLK %@ t=%@ hid=%d alpha=%.2f r=%@ color=%@ vis=%d\n",
-                 NSStringFromClass([v class]) ?: @"?", t, (int)v.hidden, v.alpha,
-                 NSStringFromCGRect([v convertRect:v.bounds toView:nil]),
-                 TEViewTextColorValue(v), (int)TEViewVisibleForStatusBar(v)];
-            }
-            for (UIView *sub in v.subviews) [stack addObject:sub];
-        }
-    }
-    CFPreferencesSetAppValue(CFSTR("__teDiagSB"), (__bridge CFStringRef)s, (__bridge CFStringRef)kTEPrefsDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
-}
-
 static id TESBStatusBarManagerInstance2(void) {
     Class cls = NSClassFromString(@"SBStatusBarManager");
     if (!cls) return nil;
@@ -3451,7 +3288,6 @@ static void TEUpdateStatusBarTimeState(void) {
         if (gTEStatusBarTimeShadowColor) { [gTEStatusBarTimeShadowColor release]; gTEStatusBarTimeShadowColor = nil; }
         gTEStatusBarTimeShadowOffset = CGSizeZero;
         gTECurrentCover = cover;
-        TEWriteDiagState("sbm");
         return;
     }
 
@@ -3477,7 +3313,6 @@ static void TEUpdateStatusBarTimeState(void) {
         if (gTEStatusBarTimeShadowColor) { [gTEStatusBarTimeShadowColor release]; gTEStatusBarTimeShadowColor = nil; }
         gTEStatusBarTimeShadowOffset = CGSizeZero;
         gTECurrentCover = cover;
-        TEWriteDiagState("mgr");
         return;
     }
 
@@ -3517,7 +3352,6 @@ static void TEUpdateStatusBarTimeState(void) {
     gTEStatusBarTimeShadowColor = shadowColor;
     gTEStatusBarTimeShadowOffset = shadowOffset;
     gTECurrentCover = cover;
-    TEWriteDiagState("view");
 }
 
 static void TEApplyStatusBarTimeStyleToLabel(UILabel *label) {
@@ -4014,51 +3848,6 @@ static void TEUpdateChargeOverlay(UIWindowScene *scene, TEBatteryMetrics metrics
                     TEOverlaySavedOrigin(TEStatusOverlayKindCharge));
 }
 
-static NSMutableArray *gTETraceLines = nil;
-static NSTimeInterval gTETraceStart = 0;
-static NSString *gTETraceLastKey = nil;
-
-static void TETraceTick(void) {
-    NSTimeInterval now = CACurrentMediaTime();
-    if (!gTETraceLines) {
-        gTETraceLines = [[NSMutableArray alloc] init];
-        gTETraceStart = now;
-    }
-    if (now - gTETraceStart > 45.0) return;
-    BOOL hidden = YES;
-    NSInteger style = -1;
-    UIColor *c = nil;
-    CGFloat a = -1.0;
-    TEFrontmostStatusBarInfo(&hidden, &style, &c, &a);
-    BOOL cover = TEOverlayCoverSheetPresented();
-    UIView *tv = gTEStatusBarTimeView ?: TEFindStatusBarTimeView();
-    BOOL tvvis = tv ? TEViewVisibleForStatusBar(tv) : NO;
-    float pres = -1.0f;
-    if (tv) {
-        CALayer *pl = tv.layer.presentationLayer;
-        pres = pl ? (float)pl.opacity : (tv.hidden ? 0.0f : 1.0f);
-    }
-    NSString *key = [NSString stringWithFormat:@"%d|%ld|%d|%.2f|%d|%d|%d|%.2f|%d|%d",
-                     (int)hidden, (long)style, c ? 1 : 0, a, (int)cover, (int)gTEStatusBarTimeVisible,
-                     tv ? 1 : 0, pres, (int)tvvis, (int)gTENetOverlayDesiredVisible];
-    if (gTETraceLastKey && [key isEqualToString:gTETraceLastKey]) return;
-    [gTETraceLastKey release];
-    gTETraceLastKey = [key copy];
-    NSString *line = [NSString stringWithFormat:
-        @"t=%.2f hid=%d st=%ld col=%@ a=%.2f cov=%d sbvis=%d tv=%d tvvis=%d pres=%.2f netH=%d netA=%.2f netDes=%d batH=%d batA=%.2f",
-        now - gTETraceStart, (int)hidden, (long)style, c ? TEColorSignature(c) : @"nil", a, (int)cover,
-        (int)gTEStatusBarTimeVisible, tv ? 1 : 0, (int)tvvis, pres,
-        (int)(gTENetOverlayWindow ? gTENetOverlayWindow.hidden : 1),
-        gTENetOverlayWindow ? gTENetOverlayWindow.alpha : -1.0, (int)gTENetOverlayDesiredVisible,
-        (int)(gTEBatteryOverlayWindow ? gTEBatteryOverlayWindow.hidden : 1),
-        gTEBatteryOverlayWindow ? gTEBatteryOverlayWindow.alpha : -1.0];
-    [gTETraceLines addObject:line];
-    if (gTETraceLines.count > 200) [gTETraceLines removeObjectAtIndex:0];
-    NSString *all = [gTETraceLines componentsJoinedByString:@"\n"];
-    CFPreferencesSetAppValue(CFSTR("__teTrace"), (__bridge CFStringRef)all, (__bridge CFStringRef)kTEPrefsDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
-}
-
 static void TECommitStatusBarSignature(void) {
     NSString *sig = TECurrentSBSignature();
     [gTELastAppliedSBSig release];
@@ -4068,7 +3857,6 @@ static void TECommitStatusBarSignature(void) {
 static void TEOverlayTick(void);
 
 static void TECheckStatusBarChange(void) {
-    TETraceTick();
     TEUpdateStatusBarTimeState();
     NSString *sig = TECurrentSBSignature();
     if (gTELastAppliedSBSig && [sig isEqualToString:gTELastAppliedSBSig]) return;
@@ -4137,10 +3925,6 @@ static void TEStartStatusOverlayServices(void) {
         });
         dispatch_resume(gTEOverlayTimer);
         TEOverlayTick();
-    });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        TEDumpRuntimeInfo();
     });
 }
 
