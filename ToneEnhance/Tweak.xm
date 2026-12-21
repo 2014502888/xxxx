@@ -5509,16 +5509,28 @@ static UIView *TEFindStatusBarHostView(void) {
     // 4) 控制中心自己的窗口（跳过）。
     UIWindow *statusWin = nil;
     UIWindow *switcherWin = nil;
+    UIWindow *coverWin = nil;
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (!w) continue;
         NSString *wc = NSStringFromClass([w class]) ?: @"";
-        if ([wc rangeOfString:@"CoverSheet"].location != NSNotFound ||
-            [wc rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
+        if ([wc rangeOfString:@"CoverSheet"].location != NSNotFound) {
+            if (!coverWin && !w.hidden && w.alpha > 0.01 && w.bounds.size.width > 20.0 && w.bounds.size.height > 20.0) coverWin = w;
+            continue;
+        }
+        if ([wc rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
         if ([wc rangeOfString:@"StatusBarWindow"].location != NSNotFound) {
             if (!statusWin) statusWin = w;
         } else if ([wc rangeOfString:@"SwitcherWindow"].location != NSNotFound) {
             if (!switcherWin) switcherWin = w;
         }
+    }
+    // v2.7.46: 通知中心下拉阶段（未锁屏、CoverSheet 窗口可见且层级 >= UIStatusBarWindow）：
+    // 随下拉滑下来的是 CoverSheet 自己那套 UIStatusBar_Modern，把内容挂进它里面才能跟原生图标同时出现，
+    // 不再等系统把 UIStatusBarWindow 提到最上层（之前要等下拉动画快结束才看到，表现为下拉延迟）。
+    if (coverWin && !TEIsLocked() && (!statusWin || coverWin.windowLevel >= statusWin.windowLevel - 0.5)) {
+        NSInteger ccnt = 0;
+        UIView *cm = TEFindVisibleStatusBarModernDeep(coverWin, coverWin, &ccnt);
+        if (cm) return TEOverlayHostFromStatusBarModern(cm);
     }
     if (statusWin) {
         UIView *modern = TEFindVisibleStatusBarModernInView(statusWin, 0);
