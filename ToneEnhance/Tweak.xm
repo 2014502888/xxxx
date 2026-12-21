@@ -5311,50 +5311,67 @@ static UIView *TEFindForegroundViewInStatusBar(UIView *v, NSInteger depth) {
     return nil;
 }
 
+static UIView *TEFindVisibleStatusBarModernInView(UIView *v, NSInteger depth) {
+    if (!v || depth > 8) return nil;
+    NSString *cls = NSStringFromClass([v class]) ?: @"";
+    if ([cls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) {
+        UIWindow *win = v.window;
+        if (!win) return nil;
+        for (UIView *cur = v; cur && cur != win; cur = cur.superview) {
+            if (cur.hidden || cur.alpha <= 0.01) return nil;
+        }
+        CGRect r = [v convertRect:v.bounds toView:nil];
+        CGSize screen = TEOverlayScreenSize();
+        if (r.size.width < 20.0 || r.size.height < 8.0) return nil;
+        if (!CGRectIntersectsRect(r, CGRectMake(0.0, 0.0, screen.width, screen.height))) return nil;
+        return v;
+    }
+    for (UIView *sub in v.subviews) {
+        UIView *found = TEFindVisibleStatusBarModernInView(sub, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static UIView *TEOverlayHostFromStatusBarModern(UIView *modern) {
+    if (!modern) return nil;
+    UIView *fg = TEFindForegroundViewInStatusBar(modern, 0);
+    if (fg) return fg;
+    for (UIView *sub in modern.subviews) {
+        NSString *cls = NSStringFromClass([sub class]) ?: @"";
+        if ([cls rangeOfString:@"_UIStatusBar"].location != NSNotFound) return sub;
+    }
+    return modern;
+}
+
 static UIView *TEFindStatusBarHostView(void) {
-    // 只选主状态栏窗口（UIStatusBarWindow）；锁屏/桌面/App 都共用这一份原生状态栏。
-    // 排除 CoverSheet / ControlCenter 里的影子状态栏实例。
-    UIWindow *statusWindow = nil;
-    NSArray<UIWindow *> *wins = TEAllWindowsIncludingScenes();
-    for (UIWindow *w in wins) {
+    // iOS 15 实测有两套可见状态栏：
+    // 1) 主屏/锁屏：UIStatusBarWindow 里的 UIStatusBar_Modern（alpha=1）；
+    // 2) App 内：SBMainDisplaySceneLayoutWindow -> SBMainDisplaySceneLayoutStatusBarView
+    //    -> UIStatusBar_Modern（alpha=1），此时 UIStatusBarWindow 的根视图 alpha=0。
+    // 只在这两套里挑当前 alpha/显隐可见的那一个，App 滚动隐藏状态栏时两者都淡出，我们随宿主一起隐藏。
+    UIWindow *statusWin = nil;
+    UIWindow *sceneWin = nil;
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (!w) continue;
         NSString *wc = NSStringFromClass([w class]) ?: @"";
         if ([wc rangeOfString:@"CoverSheet"].location != NSNotFound ||
             [wc rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
         if ([wc rangeOfString:@"StatusBarWindow"].location != NSNotFound) {
-            statusWindow = w;
-            break;
+            if (!statusWin) statusWin = w;
+        } else if ([wc rangeOfString:@"SceneLayout"].location != NSNotFound) {
+            if (!sceneWin) sceneWin = w;
         }
     }
-    if (!statusWindow) {
-        for (UIWindow *w in wins) {
-            if (!w) continue;
-            NSString *wc = NSStringFromClass([w class]) ?: @"";
-            if ([wc rangeOfString:@"CoverSheet"].location != NSNotFound ||
-                [wc rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
-            if ([wc rangeOfString:@"StatusBar"].location != NSNotFound) {
-                statusWindow = w;
-                break;
-            }
-        }
+    if (statusWin) {
+        UIView *modern = TEFindVisibleStatusBarModernInView(statusWin, 0);
+        if (modern) return TEOverlayHostFromStatusBarModern(modern);
     }
-    if (!statusWindow) return nil;
-
-    UIView *sbRoot = nil;
-    for (UIView *sub in statusWindow.subviews) {
-        NSString *cls = NSStringFromClass([sub class]) ?: @"";
-        if ([cls rangeOfString:@"StatusBar"].location != NSNotFound) { sbRoot = sub; break; }
+    if (sceneWin) {
+        UIView *modern = TEFindVisibleStatusBarModernInView(sceneWin, 0);
+        if (modern) return TEOverlayHostFromStatusBarModern(modern);
     }
-    if (!sbRoot) sbRoot = statusWindow.subviews.firstObject;
-    if (!sbRoot) return nil;
-
-    UIView *fg = TEFindForegroundViewInStatusBar(sbRoot, 0);
-    if (fg) return fg;
-    for (UIView *sub in sbRoot.subviews) {
-        NSString *cls = NSStringFromClass([sub class]) ?: @"";
-        if ([cls rangeOfString:@"_UIStatusBar"].location != NSNotFound) return sub;
-    }
-    return sbRoot;
+    return nil;
 }
 
 static void TEAttachOverlayContentToStatusBarHost(void) {
