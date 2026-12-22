@@ -5536,7 +5536,7 @@ static UIView *TEFindStatusBarHostView(void) {
         // v2.7.49: 下拉过渡早期 CoverSheet 状态栏还没通过可见性检查时，先挂到 CoverSheet 窗口本体随下拉一起滑出，避免宿主空窗闪一下
         return coverWin;
     }
-    if (statusWin && TEControlCenterPresented()) {
+    if (statusWin && TEControlCenterPresented() && !({ NSInteger ccs = 0; switcherWin ? (TEFindVisibleStatusBarModernDeep(switcherWin, switcherWin, &ccs) != nil) : NO; })) {
         UIView *ccM = TEFindModernInWindow(statusWin);
         if (ccM) return TEOverlayHostFromStatusBarModern(ccM);
     }
@@ -6198,7 +6198,7 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
             NSString *wc = NSStringFromClass([w class]) ?: @"";
             if ([wc rangeOfString:@"SwitcherWindow"].location != NSNotFound) { swWin = w; break; }
         }
-        if (!swWin) return;
+        if (swWin) {
         NSMutableArray *q = [NSMutableArray arrayWithObject:swWin];
         NSUInteger h = 0;
         while (h < q.count && h < 40000) {
@@ -6206,6 +6206,7 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
             h++;
             if ([NSStringFromClass([v class]) rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) { sForceModern = v; break; }
             for (UIView *sub in v.subviews) [q addObject:sub];
+        }
         }
     }
     if (sLastCcSeen != 1) {
@@ -6226,7 +6227,7 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
             sForceModern.alpha = 1.0;
         }];
     }
-    if (sForceModernSB && (sForceModernSB.alpha < 0.999 || sForceModernSB.hidden || sForceModernSB.layer.opacity < 0.99)) {
+    if (!sForceModern && sForceModernSB && (sForceModernSB.alpha < 0.999 || sForceModernSB.hidden || sForceModernSB.layer.opacity < 0.99)) {
         [UIView performWithoutAnimation:^{
             sForceModernSB.alpha = 1.0;
             sForceModernSB.hidden = NO;
