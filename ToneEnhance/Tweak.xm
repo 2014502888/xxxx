@@ -4541,6 +4541,7 @@ static BOOL gTEPluggedCached = NO;
 
 static BOOL TEOverlayCoverSheetPresented(void);
 static BOOL TEControlCenterPresented(void);
+static BOOL TEAppStatusBarVisibleNow(void);
 static UIColor *TENativeClockOriginalColor(UIView *v);
 static UIColor *TENativeClockOriginalShadowColor(UIView *v);
 static CGSize TENativeClockOriginalShadowOffset(UIView *v);
@@ -4876,6 +4877,9 @@ static NSString *TECurrentSBSignature(void) {
 
 static void TEUpdateStatusBarTimeState(void) {
     BOOL cover = TEOverlayCoverSheetPresented();
+    // v2.7.79: CoverSheet 窗口在收起动画期间仍可见，但 App 自己的状态栏已经恢复；
+    // 此时不能再用通知中心的白色覆盖全局颜色，否则关闭通知中心会先白后黑闪一下。
+    BOOL coverActive = cover && (TEIsLocked() || !TEAppStatusBarVisibleNow());
     NSTimeInterval now = CACurrentMediaTime();
     UIWindowScene *sbScene = nil;
     for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
@@ -4922,7 +4926,7 @@ static void TEUpdateStatusBarTimeState(void) {
     BOOL fromMgr = TEFrontmostStatusBarInfo(&hidden, &style, &fgColor, &fgAlpha);
     if (fromMgr) {
         BOOL visible;
-        if (cover) {
+        if (coverActive) {
             visible = YES;
         } else if (hidden || fgAlpha <= 0.01) {
             visible = NO;
@@ -4934,7 +4938,7 @@ static void TEUpdateStatusBarTimeState(void) {
             visible = YES;
         }
         UIColor *textColor = nil;
-        if (cover) {
+        if (coverActive) {
             textColor = [UIColor whiteColor];
         } else if (fgColor && TEUIColorUsable(fgColor)) {
             textColor = fgColor;
@@ -4973,7 +4977,7 @@ static void TEUpdateStatusBarTimeState(void) {
             else if (mgr.statusBarStyle == UIStatusBarStyleDarkContent) textColor = [UIColor blackColor];
             else textColor = [UIColor labelColor];
         }
-        if (cover) textColor = [UIColor whiteColor];
+        if (coverActive) textColor = [UIColor whiteColor];
         gTEStatusBarTimeVisible = (mgr != nil) && !hidden2;
         gTEStatusBarTimeWindowLevel = UIWindowLevelStatusBar;
         if (sbScene != gTEStatusBarTimeWindowScene) {
@@ -5024,7 +5028,7 @@ static void TEUpdateStatusBarTimeState(void) {
         if (fabs(savedOffset.width) <= 8.0 && fabs(savedOffset.height) <= 8.0) shadowOffset = savedOffset;
     }
 
-    if (cover) {
+    if (coverActive) {
         textColor = [UIColor whiteColor];
         shadowColor = nil;
         shadowOffset = CGSizeZero;
@@ -6806,13 +6810,31 @@ static void TERenderBatteryPercentOverlay(UIColor *statusColor) {
         gTEBatteryPercentLabel.hidden = YES;
         return;
     }
+    // v2.7.79: 控制中心/通知中心过渡期系统会切换多套状态栏实例，扫不到原生 _UIBatteryView 时
+    // 不要立刻隐藏数字，沿用最后一次有效的电池位置，跟网速/温度标签一起同步显示。
+    static CGRect sLastValidBatteryRect;
+    static BOOL sHasLastValidBatteryRect = NO;
+    static CGSize sLastValidContentSize;
     UIView *item = TEFindNativeBatteryItemView();
-    if (!item) {
-        gTEBatteryPercentLabel.hidden = YES;
-        return;
+    CGRect r = CGRectZero;
+    BOOL hasRect = NO;
+    if (item) {
+        r = [item convertRect:item.bounds toView:gTEOverlayContentView];
+        if (r.size.width >= 10.0 && r.size.height >= 6.0) {
+            hasRect = YES;
+            sLastValidBatteryRect = r;
+            sHasLastValidBatteryRect = YES;
+            sLastValidContentSize = gTEOverlayContentView.bounds.size;
+        }
     }
-    CGRect r = [item convertRect:item.bounds toView:gTEOverlayContentView];
-    if (r.size.width < 10.0 || r.size.height < 6.0) {
+    if (!hasRect && sHasLastValidBatteryRect) {
+        CGSize curSize = gTEOverlayContentView.bounds.size;
+        if (curSize.width > 1.0 && fabs(curSize.width - sLastValidContentSize.width) < 2.0) {
+            r = sLastValidBatteryRect;
+            hasRect = YES;
+        }
+    }
+    if (!hasRect) {
         gTEBatteryPercentLabel.hidden = YES;
         return;
     }
@@ -7364,12 +7386,23 @@ static void TERefreshCoverMirror(void) {
             if (!coverWin && !w.hidden && w.alpha > 0.01 && w.bounds.size.width > 20.0 && w.bounds.size.height > 20.0) coverWin = w;
         }
     }
+    static BOOL sCoverMirrorWasFullyOpen = NO;
     BOOL active = (coverWin != nil && !TEIsLocked() && gTEOverlayContentView != nil && gTEOverlayContentView.subviews.count > 0);
     if (!active) {
+        sCoverMirrorWasFullyOpen = NO;
         if (gTECoverMirrorView) {
             [gTECoverMirrorView removeFromSuperview];
             gTECoverMirrorView = nil;
         }
+        return;
+    }
+    // v2.7.79: 通知中心完全展开后开始收起时，App 自己的状态栏已经恢复；
+    // 立即隐藏 CoverSheet 里的白色镜像，避免收起动画中先闪一下白字再变回 App 的黑色。
+    BOOL appStatusVisible = TEAppStatusBarVisibleNow();
+    if (!appStatusVisible) {
+        sCoverMirrorWasFullyOpen = YES;
+    } else if (sCoverMirrorWasFullyOpen) {
+        if (gTECoverMirrorView) gTECoverMirrorView.hidden = YES;
         return;
     }
     UIView *modern = TEFindModernInWindow(coverWin);
