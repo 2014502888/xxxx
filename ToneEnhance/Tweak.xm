@@ -5627,8 +5627,24 @@ static BOOL TEAppStatusBarVisibleNow(void) {
     return NO;
 }
 
+// v2.7.60: 通知中心是否处于「UIStatusBarWindow 被提到 CoverSheet 之上」的完全展开状态；收起开始（层级还原）即返回 NO。
+static BOOL TEStatusBarWindowPromotedOverCover(void) {
+    UIWindow *coverWin = nil, *statusWin = nil;
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        if (!w) continue;
+        NSString *wc = NSStringFromClass([w class]) ?: @"";
+        if ([wc rangeOfString:@"CoverSheet"].location != NSNotFound) {
+            if (!coverWin && !w.hidden && w.alpha > 0.01 && w.bounds.size.width > 20.0 && w.bounds.size.height > 20.0) coverWin = w;
+        } else if ([wc rangeOfString:@"StatusBarWindow"].location != NSNotFound) {
+            if (!statusWin) statusWin = w;
+        }
+    }
+    return (coverWin && statusWin && statusWin.windowLevel >= coverWin.windowLevel - 0.5);
+}
+
 static void TEOverlayCurrentStyle(UIColor **outColor, UIColor **outShadow, CGSize *outOffset) {
-    BOOL cover = gTECurrentCover && !TEAppStatusBarVisibleNow();
+    // v2.7.60: 只有锁屏、或通知中心完全展开（顶层状态栏已被提到最上层）时才用白色；收起一开始（层级还原）立即回到 App/桌面自身的自适应颜色，不再等可见性轮询，消除返回时先白后黑的一帧
+    BOOL cover = gTECurrentCover && (TEIsLocked() || (TEStatusBarWindowPromotedOverCover() && !TEAppStatusBarVisibleNow()));
     UIColor *shadow = cover ? nil : gTEStatusBarTimeShadowColor;
     UIColor *color = cover ? [UIColor whiteColor] : (gTEStatusBarTimeTextColor ?: [UIColor whiteColor]);
     CGSize offset = cover ? CGSizeZero : gTEStatusBarTimeShadowOffset;
@@ -6305,6 +6321,8 @@ static void TERefreshCoverMirror(void) {
     static NSString *sLastMirrorKey = nil;
     BOOL needRender = (!gTECoverMirrorView.image || !sLastMirrorKey || ![key isEqualToString:sLastMirrorKey]);
     if (needRender) {
+        // 镜像始终按白色渲染（通知中心模糊背景上用白字），渲染完恢复主视图当前颜色
+        for (UILabel *ml in @[gTENetOverlayLabel ?: (id)[NSNull null], gTEBatteryOverlayLabel ?: (id)[NSNull null], gTEChargeOverlayLabel ?: (id)[NSNull null], gTETimeBigLabel ?: (id)[NSNull null], gTETimeWeekLabel ?: (id)[NSNull null], gTETimeDateLabel ?: (id)[NSNull null], gTETimeLunarLabel ?: (id)[NSNull null]]) { if ([ml isKindOfClass:[UILabel class]]) TEApplyOverlayLabelStyle((UILabel *)ml, [UIColor whiteColor], nil, CGSizeZero); }
         [sLastMirrorKey release];
         sLastMirrorKey = [key copy];
         UIView *cv = gTEOverlayContentView;
@@ -6319,6 +6337,7 @@ static void TERefreshCoverMirror(void) {
             }];
             cv.hidden = wasHidden;
             gTECoverMirrorView.image = img;
+            for (UILabel *ml in @[gTENetOverlayLabel ?: (id)[NSNull null], gTEBatteryOverlayLabel ?: (id)[NSNull null], gTEChargeOverlayLabel ?: (id)[NSNull null], gTETimeBigLabel ?: (id)[NSNull null], gTETimeWeekLabel ?: (id)[NSNull null], gTETimeDateLabel ?: (id)[NSNull null], gTETimeLunarLabel ?: (id)[NSNull null]]) { if ([ml isKindOfClass:[UILabel class]]) TEApplyOverlayLabelStyle((UILabel *)ml, mColor, mShadow, mOff); }
         }
     }
 }
