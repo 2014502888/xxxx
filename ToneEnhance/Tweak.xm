@@ -5524,6 +5524,11 @@ TE_SYS_ICON_UPDATE_WRAPPER(TESysIconUpdateQuietModeHook, TESysIconKindQuietMode)
 TE_SYS_ICON_UPDATE_WRAPPER(TESysIconUpdateAlarmHook, TESysIconKindAlarm)
 #undef TE_SYS_ICON_UPDATE_WRAPPER
 
+// v2.7.69: iOS 的 _setItem:enabled: 原实现内部会继续调用 _setItem:enabled:inList:itemPostState:，
+// 而我们两处都做了拦截并记录启用状态；短 hook 强制把 enabled 改成 NO 后原实现又把 NO 传给长 hook，
+// 导致长 hook 把刚记下的“已启用”又覆盖成 0。这里用嵌套标记避免长 hook 误记短 hook 内部转发的强制 NO。
+static BOOL gTESysIconForwardingShort = NO;
+
 static void TESysIconSetItemEnabledHook(id self, SEL _cmd, NSInteger item, BOOL enabled) {
     TESysIconKind kind = gTESysIconCurrentKind;
     if (kind != TESysIconKindNone) {
@@ -5536,11 +5541,22 @@ static void TESysIconSetItemEnabledHook(id self, SEL _cmd, NSInteger item, BOOL 
     // 用电话助手内置主题图标自绘替代原生图标；只有主题图标缺失时才保留原生显示
     if (kind != TESysIconKindNone && TESysIconHasImage(kind)) enabled = NO;
     IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (orig) ((void (*)(id, SEL, NSInteger, BOOL))orig)(self, _cmd, item, enabled);
+    if (orig) {
+        BOOL prev = gTESysIconForwardingShort;
+        gTESysIconForwardingShort = YES;
+        ((void (*)(id, SEL, NSInteger, BOOL))orig)(self, _cmd, item, enabled);
+        gTESysIconForwardingShort = prev;
+    }
 }
 
 static void TESysIconSetItemEnabledLongHook(id self, SEL _cmd, NSInteger item, BOOL enabled,
                                             id inList, id itemPostState) {
+    if (gTESysIconForwardingShort) {
+        // 短 hook 原实现内部转发过来的调用：enabled 已经被强制成 NO，只转发不再改状态
+        IMP origFwd = TEOriginalIMPFor(self, _cmd);
+        if (origFwd) ((void (*)(id, SEL, NSInteger, BOOL, id, id))origFwd)(self, _cmd, item, enabled, inList, itemPostState);
+        return;
+    }
     TESysIconKind kind = gTESysIconCurrentKind;
     if (kind != TESysIconKindNone) {
         TESysIconRememberItem(kind, item);
