@@ -5870,14 +5870,12 @@ static void TECommitStatusBarSignature(void) {
 // ===== 临时诊断：状态栏视图层级日志（定位原生隐藏逻辑，完成后移除） =====
 static NSMutableString *gTEDiagBuffer = nil;
 static void TEDiagFlush(void) {
-    return; // v2.7.40: 诊断上传/落盘全部停用（避免卡顿）
     if (!gTEDiagBuffer) return;
     CFPreferencesSetAppValue(CFSTR("dump"), (__bridge CFStringRef)gTEDiagBuffer,
                              CFSTR("com.chinapost.toneenhance.diag"));
     CFPreferencesAppSynchronize(CFSTR("com.chinapost.toneenhance.diag"));
 }
 static void TEDiagLog(NSString *fmt, ...) {
-    return; // v2.7.40: 诊断日志停用（避免卡顿）
     va_list ap;
     va_start(ap, fmt);
     NSString *s = [[NSString alloc] initWithFormat:fmt arguments:ap];
@@ -6116,7 +6114,7 @@ static void TESBDiagSetAlphaHook(id self, SEL _cmd, CGFloat alpha) {
         if ([vcls rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) {
             UIWindow *vw = ((UIView *)self).window;
             NSString *vwc = vw ? (NSStringFromClass([vw class]) ?: @"") : @"";
-            if ([vwc rangeOfString:@"SwitcherWindow"].location != NSNotFound) {
+            if ([vwc rangeOfString:@"ControlCenter"].location == NSNotFound && [vwc rangeOfString:@"CCUI"].location == NSNotFound) {
                 alpha = 1.0;
             }
         }
@@ -6160,12 +6158,24 @@ static void TEDiagCoverTick(void) {
     TEDiagFlush();
 }
 
+static UIView *TEFindModernInWindow(UIWindow *win) {
+    if (!win) return nil;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:win];
+    NSUInteger h = 0;
+    while (h < q.count && h < 40000) {
+        UIView *v = (UIView *)[q objectAtIndex:h];
+        h++;
+        if ([NSStringFromClass([v class]) rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) return v;
+        for (UIView *sub in v.subviews) [q addObject:sub];
+    }
+    return nil;
+}
+
 static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
     int ccNow = TEControlCenterPresented() ? 1 : 0;
     static int sLastCcSeen = -1;
-    static int sChainDumped = 0;
     if (!ccNow) {
-        if (sLastCcSeen == 1) { sLastCcSeen = 0; sChainDumped = 0; }
+        if (sLastCcSeen == 1) { sLastCcSeen = 0; }
         gTESuppressSwitcherModernAlpha = NO;
         return;
     }
@@ -6192,19 +6202,23 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
         sLastCcSeen = 1;
         TEDiagDumpModernChain(sForceModern, @"ccEnter");
     }
+    // v2.7.47: 同时保住 UIStatusBarWindow 那套 modern（桌面/主屏状态栏），控制中心返回桌面时也能同步恢复
+    static UIView *sForceModernSB = nil;
+    if (sForceModernSB && !sForceModernSB.window) sForceModernSB = nil;
+    if (!sForceModernSB) {
+        for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+            NSString *wc = NSStringFromClass([w class]) ?: @"";
+            if ([wc rangeOfString:@"StatusBarWindow"].location != NSNotFound) { sForceModernSB = TEFindModernInWindow(w); break; }
+        }
+    }
     if (sForceModern && sForceModern.alpha < 0.999) {
-        if (!sChainDumped) {
-            sChainDumped = 1;
-            TEDiagDumpModernChain(sForceModern, [NSString stringWithFormat:@"atHide(%.2f)", sForceModern.alpha]);
-        }
-        static int sForceLog = 0;
-        if (sForceLog < 10) {
-            sForceLog++;
-            TEDiagLog(@"CCFORCE a=%.2f->1 win=%@", sForceModern.alpha, sForceModern.window ? (NSStringFromClass([sForceModern.window class]) ?: @"?") : @"nil");
-            TEDiagFlush();
-        }
         [UIView performWithoutAnimation:^{
             sForceModern.alpha = 1.0;
+        }];
+    }
+    if (sForceModernSB && sForceModernSB.alpha < 0.999) {
+        [UIView performWithoutAnimation:^{
+            sForceModernSB.alpha = 1.0;
         }];
     }
 }
