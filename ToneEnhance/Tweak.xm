@@ -6432,7 +6432,8 @@ static UIView *TEFindStatusBarHostView(void) {
     }
     // v2.8.1: 通知中心展开期间（非锁屏），如果主内容当前挂在 App 自己的状态栏宿主上就保持不动，
     // 完全展开后由 UIStatusBarWindow 上的预挂镜像接管显示；收起时 App 状态栏里主内容早已就位，不再搬来搬去闪一下。
-    if (TEOverlayCoverSheetPresented() && !TEIsLocked() && gTEOverlayHostView && gTEOverlayHostView.window) {
+    if (TEOverlayCoverSheetPresented() && !TEIsLocked() && !TEAppStatusBarVisibleNow() &&
+        gTEOverlayHostView && gTEOverlayHostView.window) {
         NSString *hwc = NSStringFromClass([gTEOverlayHostView.window class]) ?: @"";
         if ([hwc rangeOfString:@"SwitcherWindow"].location != NSNotFound) return gTEOverlayHostView;
     }
@@ -6495,7 +6496,14 @@ static void TEAttachOverlayContentToStatusBarHost(void) {
     // v2.8.0: 宿主去抖——新宿主必须连续 2 次（约 100ms）都选中才真正搬迁；
     // 旧宿主失效/内容还没挂上时立即切，避免通知中心反复滑动时状态栏实例抖动导致整组内容闪。
     if (host != curHost) {
-        BOOL mustSwitchNow = (!curUsable || gTEOverlayContentView.superview != curHost);
+        BOOL leavingPinnedAppBar = NO;
+        if (curHost && curHost.window && host.window && TEOverlayCoverSheetPresented() && TEAppStatusBarVisibleNow()) {
+            NSString *cwc = NSStringFromClass([curHost.window class]) ?: @"";
+            NSString *hwc2 = NSStringFromClass([host.window class]) ?: @"";
+            if ([cwc rangeOfString:@"SwitcherWindow"].location != NSNotFound &&
+                [hwc2 rangeOfString:@"StatusBarWindow"].location != NSNotFound) leavingPinnedAppBar = YES;
+        }
+        BOOL mustSwitchNow = (!curUsable || gTEOverlayContentView.superview != curHost || leavingPinnedAppBar);
         if (!mustSwitchNow) {
             if (sPendingHost == host) {
                 sPendingHostTicks++;
@@ -6576,9 +6584,9 @@ static void TEOverlayCurrentStyle(UIColor **outColor, UIColor **outShadow, CGSiz
     BOOL cover = gTECurrentCover && !TEAppStatusBarVisibleNow();
     // v2.7.61: 显隐/宿主判定仍沿用 cover（避免收起途中内容短暂消失）；颜色只看层级：只有锁屏或通知中心完全展开（状态栏窗口被提到最上层）才用白色
     // v2.7.62: 颜色直接跟随「当前内容挂在哪个状态栏窗口」：挂在 UIStatusBarWindow（锁屏/通知中心顶层）才白色；挂在 App 自己的状态栏（SwitcherWindow 内）立即用 App 自适应颜色
-    BOOL hostOnStatusWin = NO;
-    if (gTEOverlayHostView && gTEOverlayHostView.window) { NSString *hn = NSStringFromClass([gTEOverlayHostView.window class]) ?: @""; hostOnStatusWin = ([hn rangeOfString:@"StatusBarWindow"].location != NSNotFound); }
-    BOOL coverWhite = cover && (TEIsLocked() || hostOnStatusWin);
+    // v2.8.3: 通知中心下拉/展开期间（CoverSheet 生效且 App 状态栏已隐藏）统一用白色，
+    // 不再要求宿主必须在 UIStatusBarWindow；否则测试 App 状态栏里主内容仍是黑色，图标/数字会先黑后白。
+    BOOL coverWhite = cover;
     UIColor *shadow = coverWhite ? nil : gTEStatusBarTimeShadowColor;
     UIColor *color = coverWhite ? [UIColor whiteColor] : (gTEStatusBarTimeTextColor ?: [UIColor whiteColor]);
     CGSize offset = coverWhite ? CGSizeZero : gTEStatusBarTimeShadowOffset;
@@ -7574,6 +7582,7 @@ static void TERefreshCoverMirror(void) {
         // 镜像始终按白色渲染（通知中心模糊背景上用白字），渲染完恢复主视图当前颜色
         for (UILabel *ml in @[gTENetOverlayLabel ?: (id)[NSNull null], gTEBatteryOverlayLabel ?: (id)[NSNull null], gTEChargeOverlayLabel ?: (id)[NSNull null], gTETimeBigLabel ?: (id)[NSNull null], gTETimeWeekLabel ?: (id)[NSNull null], gTETimeDateLabel ?: (id)[NSNull null], gTETimeLunarLabel ?: (id)[NSNull null]]) { if ([ml isKindOfClass:[UILabel class]]) TEApplyOverlayLabelStyle((UILabel *)ml, [UIColor whiteColor], nil, CGSizeZero); }
         if (gTEBatteryPercentLabel) TEApplyOverlayLabelStyle(gTEBatteryPercentLabel, TEContrastColorForOverlay([UIColor whiteColor]), nil, CGSizeZero);
+        if (gTESysIconBarView) TESysIconRenderBar([UIColor whiteColor]);
         [sLastMirrorKey release];
         sLastMirrorKey = [key copy];
         UIView *cv = gTEOverlayContentView;
@@ -7591,6 +7600,7 @@ static void TERefreshCoverMirror(void) {
             if (gTEStatusWinMirrorView) gTEStatusWinMirrorView.image = img;
             for (UILabel *ml in @[gTENetOverlayLabel ?: (id)[NSNull null], gTEBatteryOverlayLabel ?: (id)[NSNull null], gTEChargeOverlayLabel ?: (id)[NSNull null], gTETimeBigLabel ?: (id)[NSNull null], gTETimeWeekLabel ?: (id)[NSNull null], gTETimeDateLabel ?: (id)[NSNull null], gTETimeLunarLabel ?: (id)[NSNull null]]) { if ([ml isKindOfClass:[UILabel class]]) TEApplyOverlayLabelStyle((UILabel *)ml, mColor, mShadow, mOff); }
             if (gTEBatteryPercentLabel) TEApplyOverlayLabelStyle(gTEBatteryPercentLabel, TEContrastColorForOverlay(mColor), nil, CGSizeZero);
+            if (gTESysIconBarView) TESysIconRenderBar(mColor ?: [UIColor whiteColor]);
         }
     } else if (gTEStatusWinMirrorView) {
         gTEStatusWinMirrorView.image = gTECoverMirrorView.image;
