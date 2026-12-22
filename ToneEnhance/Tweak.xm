@@ -5530,17 +5530,6 @@ static UIView *TEFindStatusBarHostView(void) {
         UIView *ccM = TEFindModernInWindow(statusWin);
         if (ccM) return TEOverlayHostFromStatusBarModern(ccM);
     }
-    // v2.7.58: App 内优先用 App 自己的状态栏作为宿主（Switcher 窗口可见且其 modern 可见时）：
-    // 从通知中心返回 App 时 App 状态栏先恢复，若还挂在 UIStatusBarWindow 那套上，会有一瞬间两边不同步 → 闪。
-    for (UIWindow *aw in TEAllWindowsIncludingScenes()) {
-        if (!aw) continue;
-        NSString *awc = NSStringFromClass([aw class]) ?: @"";
-        if ([awc rangeOfString:@"SwitcherWindow"].location == NSNotFound) continue;
-        if (aw.hidden || aw.alpha <= 0.01) continue;
-        NSInteger appCnt = 0;
-        UIView *appModern = TEFindVisibleStatusBarModernDeep(aw, aw, &appCnt);
-        if (appModern) return TEOverlayHostFromStatusBarModern(appModern);
-    }
     if (statusWin) {
         UIView *modern = TEFindVisibleStatusBarModernInView(statusWin, 0);
         if (modern) return TEOverlayHostFromStatusBarModern(modern);
