@@ -5344,8 +5344,6 @@ static NSString * const kSysIconHeadphonesKey   = @"sysIconHeadphones";
 #define kTESysIconAllShowMask ((1u << kTESysIconKindCount) - 1u)
 
 static uint32_t gTESysIconShowMask = kTESysIconAllShowMask;
-static uint32_t gTESysIconAppliedMask = kTESysIconAllShowMask;
-static BOOL gTESysIconApplyNeeded = NO;
 static TESysIconKind gTESysIconCurrentKind = TESysIconKindNone;
 // 记录 SpringBoard 当前实际启用了哪些系统图标（与用户开关分离，用于自绘）
 static uint32_t gTESysIconActiveMask = 0;
@@ -5403,12 +5401,6 @@ static BOOL TESysIconHasImage(TESysIconKind kind) {
     return TESysIconImageForKind(kind) != nil;
 }
 
-static void TESysIconPreloadImages(void) {
-    for (int k = 1; k <= kTESysIconKindCount; k++) {
-        (void)TESysIconImageForKind((TESysIconKind)k);
-    }
-}
-
 static uint32_t TESysIconReadShowMask(void) {
     uint32_t mask = 0;
     if (TEPrefBool(kSysIconLocationKey, YES)) mask |= (1u << (TESysIconKindLocation - 1));
@@ -5422,11 +5414,7 @@ static uint32_t TESysIconReadShowMask(void) {
 }
 
 static void TESysIconSyncPrefs(void) {
-    uint32_t mask = TESysIconReadShowMask();
-    if (mask != gTESysIconShowMask) {
-        gTESysIconShowMask = mask;
-        gTESysIconApplyNeeded = YES;
-    }
+    gTESysIconShowMask = TESysIconReadShowMask();
 }
 
 static void TESysIconRecordActive(TESysIconKind kind, BOOL active) {
@@ -5524,50 +5512,10 @@ static void TESysIconSetItemEnabledLongHook(id self, SEL _cmd, NSInteger item, B
     if (orig) ((void (*)(id, SEL, NSInteger, BOOL, id, id))orig)(self, _cmd, item, enabled, inList, itemPostState);
 }
 
-// 设置页切换开关后主动让状态栏重新计算一次这些 item，保证无需注销即可生效
-static void TESysIconApplyMaskIfNeeded(void) {
-    if (!gTESysIconApplyNeeded && gTESysIconShowMask == gTESysIconAppliedMask) return;
-    if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            TESysIconApplyMaskIfNeeded();
-        });
-        return;
-    }
-    Class cls = objc_getClass("SBStatusBarStateAggregator");
-    if (!cls) return;
-    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-    id agg = nil;
-    if ([cls respondsToSelector:sharedSel]) {
-        agg = ((id (*)(id, SEL))objc_msgSend)(cls, sharedSel);
-    }
-    if (!agg) return;
-
-    gTESysIconAppliedMask = gTESysIconShowMask;
-    gTESysIconApplyNeeded = NO;
-
-    NSArray<NSString *> *updateSels = @[
-        @"_updateLocationItem",
-        @"_updateBluetoothItem",
-        @"_updateBluetoothHeadphonesItem",
-        @"_updateBluetoothBatteryItem",
-        @"_updateVPNItem",
-        @"_updateRotationLockItem",
-        @"_updateQuietModeItem",
-        @"_updateAlarmItem"
-    ];
-    for (NSString *name in updateSels) {
-        SEL sel = NSSelectorFromString(name);
-        if ([agg respondsToSelector:sel]) {
-            ((void (*)(id, SEL))objc_msgSend)(agg, sel);
-        }
-    }
-}
-
 static void TEInstallSystemIconHooks(void) {
     Class cls = objc_getClass("SBStatusBarStateAggregator");
     if (!cls) return;
 
-    TESysIconPreloadImages();
     TEHookClassSelector("SBStatusBarStateAggregator", "_updateLocationItem", (IMP)TESysIconUpdateLocationHook);
     TEHookClassSelector("SBStatusBarStateAggregator", "_updateBluetoothItem", (IMP)TESysIconUpdateBluetoothHook);
     TEHookClassSelector("SBStatusBarStateAggregator", "_updateBluetoothHeadphonesItem", (IMP)TESysIconUpdateHeadphonesHook);
@@ -5579,9 +5527,9 @@ static void TEInstallSystemIconHooks(void) {
     TEHookClassSelector("SBStatusBarStateAggregator", "_setItem:enabled:", (IMP)TESysIconSetItemEnabledHook);
     TEHookClassSelector("SBStatusBarStateAggregator", "_setItem:enabled:inList:itemPostState:", (IMP)TESysIconSetItemEnabledLongHook);
 
-    gTESysIconApplyNeeded = YES;
+    // v2.7.64: 不再主动调用 SBStatusBarStateAggregator 的 _update*Item（启动期调用会卡死 SpringBoard 主线程，
+    // Watchdog 120s 超时）。原生图标在系统正常刷新时由 hook 拦截隐藏并记录启用状态，用户开关只影响自绘显示。
     TESysIconSyncPrefs();
-    TESysIconApplyMaskIfNeeded();
 }
 
 // 把自绘系统图标条画进当前状态栏内嵌的覆盖层（坐标与时间/网速/电池标签一致，随原生状态栏一起显隐）
@@ -6758,7 +6706,7 @@ static void TEOverlayTick(void) {
     CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
     TEMigrateOverlayPrefsIfNeeded();
     TEReloadOverlayFeatureFlags();
-    TESysIconApplyMaskIfNeeded();
+    TESysIconSyncPrefs();
     TEEnsureOverlayContentAndHost();
     TEUpdateStatusBarTimeState();
 
