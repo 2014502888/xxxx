@@ -5627,26 +5627,14 @@ static BOOL TEAppStatusBarVisibleNow(void) {
     return NO;
 }
 
-// v2.7.60: 通知中心是否处于「UIStatusBarWindow 被提到 CoverSheet 之上」的完全展开状态；收起开始（层级还原）即返回 NO。
-static BOOL TEStatusBarWindowPromotedOverCover(void) {
-    UIWindow *coverWin = nil, *statusWin = nil;
-    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
-        if (!w) continue;
-        NSString *wc = NSStringFromClass([w class]) ?: @"";
-        if ([wc rangeOfString:@"CoverSheet"].location != NSNotFound) {
-            if (!coverWin && !w.hidden && w.alpha > 0.01 && w.bounds.size.width > 20.0 && w.bounds.size.height > 20.0) coverWin = w;
-        } else if ([wc rangeOfString:@"StatusBarWindow"].location != NSNotFound) {
-            if (!statusWin) statusWin = w;
-        }
-    }
-    return (coverWin && statusWin && statusWin.windowLevel >= coverWin.windowLevel - 0.5);
-}
-
 static void TEOverlayCurrentStyle(UIColor **outColor, UIColor **outShadow, CGSize *outOffset) {
     // v2.7.60: 只有锁屏、或通知中心完全展开（顶层状态栏已被提到最上层）时才用白色；收起一开始（层级还原）立即回到 App/桌面自身的自适应颜色，不再等可见性轮询，消除返回时先白后黑的一帧
     BOOL cover = gTECurrentCover && !TEAppStatusBarVisibleNow();
     // v2.7.61: 显隐/宿主判定仍沿用 cover（避免收起途中内容短暂消失）；颜色只看层级：只有锁屏或通知中心完全展开（状态栏窗口被提到最上层）才用白色
-    BOOL coverWhite = cover && (TEIsLocked() || TEStatusBarWindowPromotedOverCover());
+    // v2.7.62: 颜色直接跟随「当前内容挂在哪个状态栏窗口」：挂在 UIStatusBarWindow（锁屏/通知中心顶层）才白色；挂在 App 自己的状态栏（SwitcherWindow 内）立即用 App 自适应颜色
+    BOOL hostOnStatusWin = NO;
+    if (gTEOverlayHostView && gTEOverlayHostView.window) { NSString *hn = NSStringFromClass([gTEOverlayHostView.window class]) ?: @""; hostOnStatusWin = ([hn rangeOfString:@"StatusBarWindow"].location != NSNotFound); }
+    BOOL coverWhite = cover && (TEIsLocked() || hostOnStatusWin);
     UIColor *shadow = coverWhite ? nil : gTEStatusBarTimeShadowColor;
     UIColor *color = coverWhite ? [UIColor whiteColor] : (gTEStatusBarTimeTextColor ?: [UIColor whiteColor]);
     CGSize offset = coverWhite ? CGSizeZero : gTEStatusBarTimeShadowOffset;
