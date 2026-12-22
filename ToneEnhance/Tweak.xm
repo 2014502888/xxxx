@@ -5392,6 +5392,8 @@ static NSString *TESysIconFileNameForKind(TESysIconKind kind) {
     }
 }
 
+#include "TEIconsData.h"
+
 static UIImage *TESysIconImageForKind(TESysIconKind kind) {
     if (kind <= TESysIconKindNone || kind > kTESysIconKindCount) return nil;
     if (!gTESysIconImageTried[kind]) {
@@ -5399,7 +5401,8 @@ static UIImage *TESysIconImageForKind(TESysIconKind kind) {
         NSString *file = TESysIconFileNameForKind(kind);
         NSArray<NSString *> *dirs = @[
             @"/Library/PreferenceLoader/Preferences/ToneEnhanceSystemIcons",
-            @"/var/jb/Library/PreferenceLoader/Preferences/ToneEnhanceSystemIcons"
+            @"/var/jb/Library/PreferenceLoader/Preferences/ToneEnhanceSystemIcons",
+            @"/rootfs/Library/PreferenceLoader/Preferences/ToneEnhanceSystemIcons"
         ];
         for (NSString *dir in dirs) {
             if (!file) break;
@@ -5408,6 +5411,26 @@ static UIImage *TESysIconImageForKind(TESysIconKind kind) {
             if (img) {
                 gTESysIconCachedImages[kind] = [img retain];
                 break;
+            }
+        }
+        // SpringBoard 的沙箱可能读不到 /Library 下的 PNG，这里内嵌一份兜底数据确保图标必能显示
+        if (!gTESysIconCachedImages[kind]) {
+            const unsigned char *bytes = NULL;
+            unsigned long len = 0;
+            switch (kind) {
+                case TESysIconKindLocation: bytes = kTEIconData_Location; len = kTEIconDataLen_Location; break;
+                case TESysIconKindBluetooth: bytes = kTEIconData_Bluetooth; len = kTEIconDataLen_Bluetooth; break;
+                case TESysIconKindVPN: bytes = kTEIconData_VPN; len = kTEIconDataLen_VPN; break;
+                case TESysIconKindRotationLock: bytes = kTEIconData_RotationLock; len = kTEIconDataLen_RotationLock; break;
+                case TESysIconKindQuietMode: bytes = kTEIconData_QuietMode; len = kTEIconDataLen_QuietMode; break;
+                case TESysIconKindAlarm: bytes = kTEIconData_Alarm; len = kTEIconDataLen_Alarm; break;
+                case TESysIconKindHeadphones: bytes = kTEIconData_BTHeadphones; len = kTEIconDataLen_BTHeadphones; break;
+                default: break;
+            }
+            if (bytes && len > 0) {
+                NSData *data = [NSData dataWithBytes:bytes length:(NSUInteger)len];
+                UIImage *img = [UIImage imageWithData:data];
+                if (img) gTESysIconCachedImages[kind] = [img retain];
             }
         }
     }
@@ -5533,6 +5556,7 @@ static void TESysIconSetItemEnabledLongHook(id self, SEL _cmd, NSInteger item, B
 static void TEInstallSystemIconHooks(void) {
     Class cls = objc_getClass("SBStatusBarStateAggregator");
     TEIconDiag(@"install cls=%@", cls ? @"YES" : @"nil");
+    TEIconDiag(@"imgs loc=%d bt=%d vpn=%d rot=%d quiet=%d alarm=%d hp=%d", TESysIconHasImage(TESysIconKindLocation), TESysIconHasImage(TESysIconKindBluetooth), TESysIconHasImage(TESysIconKindVPN), TESysIconHasImage(TESysIconKindRotationLock), TESysIconHasImage(TESysIconKindQuietMode), TESysIconHasImage(TESysIconKindAlarm), TESysIconHasImage(TESysIconKindHeadphones));
     if (!cls) return;
 
     TEHookClassSelector("SBStatusBarStateAggregator", "_updateLocationItem", (IMP)TESysIconUpdateLocationHook);
