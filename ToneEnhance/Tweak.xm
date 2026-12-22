@@ -6819,7 +6819,7 @@ static void TERenderBatteryPercentOverlay(UIColor *statusColor) {
     // 电池图标右侧有正极小凸起，数字主体居中在左侧电池体内
     CGFloat nubW = MAX(2.0, round(r.size.height * 0.26));
     CGFloat bodyW = MAX(6.0, r.size.width - nubW);
-    CGFloat fontSize = MIN(15.0, MAX(8.0, r.size.height * 0.90));
+    CGFloat fontSize = MIN(15.0, MAX(8.0, r.size.height * 0.80));
     UIFont *font = [UIFont monospacedDigitSystemFontOfSize:fontSize weight:UIFontWeightBold];
     NSString *text = [NSString stringWithFormat:@"%d", gTEBatteryPercentValue];
     gTEBatteryPercentLabel.font = font;
