@@ -5644,10 +5644,12 @@ static BOOL TEStatusBarWindowPromotedOverCover(void) {
 
 static void TEOverlayCurrentStyle(UIColor **outColor, UIColor **outShadow, CGSize *outOffset) {
     // v2.7.60: 只有锁屏、或通知中心完全展开（顶层状态栏已被提到最上层）时才用白色；收起一开始（层级还原）立即回到 App/桌面自身的自适应颜色，不再等可见性轮询，消除返回时先白后黑的一帧
-    BOOL cover = gTECurrentCover && (TEIsLocked() || (TEStatusBarWindowPromotedOverCover() && !TEAppStatusBarVisibleNow()));
-    UIColor *shadow = cover ? nil : gTEStatusBarTimeShadowColor;
-    UIColor *color = cover ? [UIColor whiteColor] : (gTEStatusBarTimeTextColor ?: [UIColor whiteColor]);
-    CGSize offset = cover ? CGSizeZero : gTEStatusBarTimeShadowOffset;
+    BOOL cover = gTECurrentCover && !TEAppStatusBarVisibleNow();
+    // v2.7.61: 显隐/宿主判定仍沿用 cover（避免收起途中内容短暂消失）；颜色只看层级：只有锁屏或通知中心完全展开（状态栏窗口被提到最上层）才用白色
+    BOOL coverWhite = cover && (TEIsLocked() || TEStatusBarWindowPromotedOverCover());
+    UIColor *shadow = coverWhite ? nil : gTEStatusBarTimeShadowColor;
+    UIColor *color = coverWhite ? [UIColor whiteColor] : (gTEStatusBarTimeTextColor ?: [UIColor whiteColor]);
+    CGSize offset = coverWhite ? CGSizeZero : gTEStatusBarTimeShadowOffset;
     if (!shadow) offset = CGSizeZero;
     if (outColor) *outColor = color;
     if (outShadow) *outShadow = shadow;
