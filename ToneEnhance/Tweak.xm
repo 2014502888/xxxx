@@ -6222,12 +6222,14 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
             if ([wc rangeOfString:@"StatusBarWindow"].location != NSNotFound) { sForceModernSB = TEFindModernInWindow(w); break; }
         }
     }
-    if (sForceModern && sForceModern.alpha < 0.999) {
+    UIWindow *teFmWin = sForceModern ? sForceModern.window : nil;
+    BOOL teAppCc = (sForceModern && teFmWin && !teFmWin.hidden && teFmWin.alpha > 0.01); // v2.7.52: 仅当 Switcher 窗口真可见（App 内）才动它
+    if (teAppCc && sForceModern.alpha < 0.999) {
         [UIView performWithoutAnimation:^{
             sForceModern.alpha = 1.0;
         }];
     }
-    if (!sForceModern && sForceModernSB && (sForceModernSB.alpha < 0.999 || sForceModernSB.hidden || sForceModernSB.layer.opacity < 0.99)) {
+    if (!teAppCc && sForceModernSB && (sForceModernSB.alpha < 0.999 || sForceModernSB.hidden || sForceModernSB.layer.opacity < 0.99)) {
         [UIView performWithoutAnimation:^{
             sForceModernSB.alpha = 1.0;
             sForceModernSB.hidden = NO;
