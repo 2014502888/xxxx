@@ -6231,23 +6231,21 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
 
 static UIImageView *gTECoverMirrorView = nil;
 
-// v2.7.55: 通知中心镜像只服务「下拉途中」（CoverSheet 可见但 UIStatusBarWindow 还没被提到最上层）：
-//  - 完全展开后顶层会自动换成 UIStatusBarWindow 那套（主视图一直在里面、不再隐藏），镜像停止刷新并移除；
-//  - 下拉途中只在「文字/显隐/颜色」真的变化时才重绘，不再 0.2 秒定时渲染，省电。
+// v2.7.56: 通知中心自己的状态栏里常驻一份内容镜像（随 CoverSheet 窗口存在而存在，整段通知中心期间不移除、不重建）：
+//  - 下拉途中系统显示 CoverSheet 自己那套状态栏 → 镜像跟着滑下来；
+//  - 完全展开后系统把 UIStatusBarWindow 那套提到上层（主视图在里面，实时更新）→ 镜像虽被盖住但保留，
+//    这样上拉一点点又取消时，顶层随时切回 CoverSheet 那套也不会出现空档/闪烁；
+//  - 只在「文字/显隐/颜色」真的变化时重绘（约 1 次/秒），静态时零开销。
 static void TERefreshCoverMirror(void) {
     UIWindow *coverWin = nil;
-    UIWindow *statusWin = nil;
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (!w) continue;
         NSString *wc = NSStringFromClass([w class]) ?: @"";
         if ([wc rangeOfString:@"CoverSheet"].location != NSNotFound) {
             if (!coverWin && !w.hidden && w.alpha > 0.01 && w.bounds.size.width > 20.0 && w.bounds.size.height > 20.0) coverWin = w;
-        } else if ([wc rangeOfString:@"StatusBarWindow"].location != NSNotFound) {
-            if (!statusWin) statusWin = w;
         }
     }
-    BOOL statusOnTop = (coverWin && statusWin && statusWin.windowLevel >= coverWin.windowLevel - 0.5);
-    BOOL active = (coverWin != nil && !statusOnTop && !TEIsLocked() && gTEOverlayContentView != nil && gTEOverlayContentView.subviews.count > 0);
+    BOOL active = (coverWin != nil && !TEIsLocked() && gTEOverlayContentView != nil && gTEOverlayContentView.subviews.count > 0);
     if (!active) {
         if (gTECoverMirrorView) {
             [gTECoverMirrorView removeFromSuperview];
@@ -6310,7 +6308,6 @@ static void TERefreshCoverMirror(void) {
         }
     }
 }
-
 static void TECheckStatusBarChange(void) {
     TEDiagCoverTick();
     TEForceSwitcherStatusBarVisibleDuringCC();
