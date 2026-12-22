@@ -1154,7 +1154,6 @@ static void TEPrefsSetPreferenceValueHook(id self, SEL _cmd, id value, id specif
 }
 
 static void TEPrefsEnsurePageControllers(void);
-static void TEPrefsRebuildRootSpecifiersIfNeeded(id controller);
 
 static void TEPrefsAddRespringButtonIfNeeded(id controller) {
     if (!controller || ![controller isKindOfClass:[UIViewController class]]) return;
@@ -1206,7 +1205,6 @@ static void TEPrefsViewWillAppearHook(id self, SEL _cmd, BOOL animated) {
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, animated);
     TEPrefsAddRespringButtonIfNeeded(self);
-    TEPrefsRebuildRootSpecifiersIfNeeded(self);
     TEPrefsRefreshOverlaySettingsUI(self);
 }
 
@@ -1214,7 +1212,6 @@ static void TEPrefsViewDidLoadHook(id self, SEL _cmd) {
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
     TEPrefsAddRespringButtonIfNeeded(self);
-    TEPrefsRebuildRootSpecifiersIfNeeded(self);
     TEPrefsRefreshOverlaySettingsUI(self);
 }
 
@@ -4171,42 +4168,6 @@ static NSArray *TEPrefsBuildIconsPageSpecs(id target) {
     TEPrefsAddSwitch(arr, @"显示静音图标", @"sysIconMute", YES, target);
     TEPrefsAddInlineCell(arr, @"te_iconStyleInline", 132.0);
     return arr;
-}
-
-static NSArray *TEPrefsBuildRootPageSpecs(void) {
-    NSMutableArray *arr = [NSMutableArray array];
-    TEPrefsAddGroup(arr, @"", nil);
-    TEPrefsAddLink(arr, @"系统功能", @"TEPrefsSystemPageController");
-    TEPrefsAddLink(arr, @"状态栏功能", @"TEPrefsStatusRootController");
-    return arr;
-}
-
-// 根页来自 PreferenceLoader 解析的 plist；若 plist 解析时动态类还没注册，PSLinkCell 的 detail 会是空，
-// 点进去就变成不带 plist 的 PSListController（显示 preferences error）。这里在根页加载后直接重建
-// 一次根页 specifier，用真实 Class 指针替换掉 plist 里的字符串 detail，彻底避免解析时机问题。
-static void TEPrefsRebuildRootSpecifiersIfNeeded(id controller) {
-    if (!controller || ![controller isKindOfClass:[UIViewController class]]) return;
-    UIViewController *vc = (UIViewController *)controller;
-    NSString *title = [vc title];
-    if (![title isKindOfClass:[NSString class]] || ![title isEqualToString:@"系统增强"]) return;
-    static char kTERootSpecsRebuiltKey;
-    if (objc_getAssociatedObject(controller, &kTERootSpecsRebuiltKey)) return;
-    TEPrefsEnsurePageControllers();
-    NSArray *rootSpecs = TEPrefsBuildRootPageSpecs();
-    TEPrefsDiagLog([NSString stringWithFormat:@"root rebuild count=%lu cls=%@", (unsigned long)rootSpecs.count, NSStringFromClass([controller class])]);
-    if (rootSpecs.count < 2) return;
-    Class psListCls = objc_getClass("PSListController");
-    Ivar specsIvar = psListCls ? class_getInstanceVariable(psListCls, "_specifiers") : NULL;
-    if (!specsIvar) return;
-    id old = object_getIvar(controller, specsIvar);
-    [rootSpecs retain];
-    object_setIvar(controller, specsIvar, rootSpecs);
-    [old release];
-    objc_setAssociatedObject(controller, &kTERootSpecsRebuiltKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    SEL reloadSel = NSSelectorFromString(@"reloadSpecifiers");
-    if ([controller respondsToSelector:reloadSel]) {
-        ((void (*)(id, SEL))objc_msgSend)(controller, reloadSel);
-    }
 }
 
 static id TEPrefsPageSpecifiersHook(id self, SEL _cmd) {
