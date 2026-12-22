@@ -1154,7 +1154,6 @@ static void TEPrefsSetPreferenceValueHook(id self, SEL _cmd, id value, id specif
 }
 
 static void TEPrefsEnsurePageControllers(void);
-static void TEPrefsRebuildRootSpecifiersIfNeeded(id controller);
 
 static void TEPrefsAddRespringButtonIfNeeded(id controller) {
     if (!controller || ![controller isKindOfClass:[UIViewController class]]) return;
@@ -1206,7 +1205,6 @@ static void TEPrefsViewWillAppearHook(id self, SEL _cmd, BOOL animated) {
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, animated);
     TEPrefsAddRespringButtonIfNeeded(self);
-    TEPrefsRebuildRootSpecifiersIfNeeded(self);
     TEPrefsRefreshOverlaySettingsUI(self);
 }
 
@@ -1214,7 +1212,6 @@ static void TEPrefsViewDidLoadHook(id self, SEL _cmd) {
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
     TEPrefsAddRespringButtonIfNeeded(self);
-    TEPrefsRebuildRootSpecifiersIfNeeded(self);
     TEPrefsRefreshOverlaySettingsUI(self);
 }
 
@@ -1224,6 +1221,7 @@ static void TERespingTappedAction(id self, SEL _cmd) {
 }
 
 static void TEPrefsEnsurePageControllers(void);
+static void TEPrefsDidSelectRowHook(id self, SEL _cmd, id tableView, id indexPath);
 
 static void TEInstallPreferencesHooks(void) {
     Class psListCls = objc_getClass("PSListController");
@@ -1238,6 +1236,9 @@ static void TEInstallPreferencesHooks(void) {
     TEHookClassSelector("PSListController", "setPreferenceValue:specifier:", (IMP)TEPrefsSetPreferenceValueHook);
     TEHookClassSelector("PSListController", "viewWillAppear:", (IMP)TEPrefsViewWillAppearHook);
     TEHookClassSelector("PSListController", "viewDidLoad", (IMP)TEPrefsViewDidLoadHook);
+    if (!TEHookClassSelector("PLCustomListController", "tableView:didSelectRowAtIndexPath:", (IMP)TEPrefsDidSelectRowHook)) {
+        TEHookClassSelector("PSListController", "tableView:didSelectRowAtIndexPath:", (IMP)TEPrefsDidSelectRowHook);
+    }
     // 不在 tableView:willDisplayCell: 里改 cell（iOS 16 设置滚动会触发 SIGSEGV）。
     // 改为在 Preferences 进程内监听 UITableView layoutSubviews，安全地给可见 cell 挂载内嵌控件。
     TEHookClassSelector("UITableView", "layoutSubviews", (IMP)TEPrefsTableLayoutHook);
@@ -4173,46 +4174,52 @@ static NSArray *TEPrefsBuildIconsPageSpecs(id target) {
     return arr;
 }
 
-static NSArray *TEPrefsBuildRootPageSpecs(void) {
-    NSMutableArray *arr = [NSMutableArray array];
-    TEPrefsAddGroup(arr, @"", nil);
-    TEPrefsAddLink(arr, @"系统功能", @"TEPrefsSystemPageController");
-    TEPrefsAddLink(arr, @"状态栏功能", @"TEPrefsStatusRootController");
-    return arr;
-}
+static id TEPrefsControllerSpecifierAtIndexPath(id controller, NSIndexPath *indexPath);
 
-// 根页来自 PreferenceLoader 解析的 plist，detail 中的动态类名字符串在部分系统版本不会被解析
-// （点进子页会显示 preferences error）。根页加载后用真实的 Class 指针重建根页 specifier。
-static void TEPrefsRebuildRootSpecifiersIfNeeded(id controller) {
-    if (!controller || ![controller isKindOfClass:[UIViewController class]]) return;
+// 根页 plist 里的动态 detail 类名在 iOS 15 的 PreferenceLoader 下解析不到，改为拦截根页行点击，
+// 手动 push 我们注册的页面控制器。
+static BOOL TEPrefsTryOpenSubpage(id controller, id tableView, id indexPath) {
+    if (!controller || ![controller isKindOfClass:[UIViewController class]]) return NO;
     UIViewController *vc = (UIViewController *)controller;
     NSString *title = [vc title];
-    if (![title isKindOfClass:[NSString class]] || ![title isEqualToString:@"系统增强"]) return;
-    static char kTERootSpecsRebuiltKey;
-    if (objc_getAssociatedObject(controller, &kTERootSpecsRebuiltKey)) return;
+    if (![title isKindOfClass:[NSString class]] || ![title isEqualToString:@"系统增强"]) return NO;
+    id spec = TEPrefsControllerSpecifierAtIndexPath(controller, indexPath);
+    NSString *label = nil;
+    id labelObj = TEPrefsSpecifierPropertyValue(spec, @"label");
+    if ([labelObj isKindOfClass:[NSString class]]) label = (NSString *)labelObj;
+    NSString *clsName = nil;
+    if ([label isEqualToString:@"系统功能"]) clsName = @"TEPrefsSystemPageController";
+    else if ([label isEqualToString:@"状态栏功能"]) clsName = @"TEPrefsStatusRootController";
+    if (!clsName) return NO;
     TEPrefsEnsurePageControllers();
-    NSArray *rootSpecs = TEPrefsBuildRootPageSpecs();
-    TEPrefsDiagLog([NSString stringWithFormat:@"root rebuild2 count=%lu cls=%@", (unsigned long)rootSpecs.count, NSStringFromClass([controller class])]);
-    if (rootSpecs.count < 2) return;
-    Class psListCls = objc_getClass("PSListController");
-    Ivar specsIvar = psListCls ? class_getInstanceVariable(psListCls, "_specifiers") : NULL;
-    if (!specsIvar) return;
-    id old = object_getIvar(controller, specsIvar);
-    [rootSpecs retain];
-    object_setIvar(controller, specsIvar, rootSpecs);
-    [old release];
-    objc_setAssociatedObject(controller, &kTERootSpecsRebuiltKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    SEL tableSel = NSSelectorFromString(@"table");
-    UITableView *table = [controller respondsToSelector:tableSel]
-        ? ((UITableView *(*)(id, SEL))objc_msgSend)(controller, tableSel) : nil;
-    if (!table && [vc isViewLoaded] && [[vc view] isKindOfClass:[UITableView class]]) {
-        table = (UITableView *)[vc view];
+    Class cls = NSClassFromString(clsName);
+    if (!cls) {
+        TEPrefsDiagLog([NSString stringWithFormat:@"subpage class missing %@", clsName]);
+        return NO;
     }
-    if (table && [table isKindOfClass:[UITableView class]]) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [table reloadData];
-        });
+    UIViewController *page = [[cls alloc] init];
+    if (!page) return NO;
+    SEL setSpecSel = NSSelectorFromString(@"setSpecifier:");
+    if (spec && [page respondsToSelector:setSpecSel]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(page, setSpecSel, spec);
     }
+    [page setTitle:label];
+    UINavigationController *nav = [vc navigationController];
+    if (!nav && [vc isKindOfClass:[UINavigationController class]]) nav = (UINavigationController *)vc;
+    if (!nav) { [page release]; return NO; }
+    if (tableView && [tableView isKindOfClass:[UITableView class]] && indexPath) {
+        [(UITableView *)tableView deselectRowAtIndexPath:indexPath animated:NO];
+    }
+    TEPrefsDiagLog([NSString stringWithFormat:@"manual push %@ cls=%@", clsName, NSStringFromClass([page class])]);
+    [nav pushViewController:page animated:YES];
+    [page release];
+    return YES;
+}
+
+static void TEPrefsDidSelectRowHook(id self, SEL _cmd, id tableView, id indexPath) {
+    if (TEPrefsTryOpenSubpage(self, tableView, indexPath)) return;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id, id))orig)(self, _cmd, tableView, indexPath);
 }
 
 static id TEPrefsPageSpecifiersHook(id self, SEL _cmd) {
