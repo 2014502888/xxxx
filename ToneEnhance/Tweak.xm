@@ -6550,67 +6550,114 @@ static UIColor *TEContrastColorForOverlay(UIColor *color) {
     return (lum > 0.55) ? [UIColor blackColor] : [UIColor whiteColor];
 }
 
+static BOOL TEViewIsOurOverlayTree(UIView *v) {
+    if (!v) return YES;
+    if (v == gTEOverlayContentView || v == gTECoverMirrorView) return YES;
+    if (gTEOverlayContentView && [v isDescendantOfView:gTEOverlayContentView]) return YES;
+    if (gTECoverMirrorView && v == gTECoverMirrorView) return YES;
+    return NO;
+}
+
 static UIView *TEFindNativeBatteryItemView(void) {
     UIView *host = gTEOverlayHostView ?: gTEOverlayContentView.superview;
-    if (!host) return nil;
-    UIView *modern = nil;
-    UIView *p = host;
-    for (int i = 0; i < 8 && p; i++) {
-        NSString *pc = NSStringFromClass([p class]) ?: @"";
-        if ([pc rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) { modern = p; break; }
-        p = p.superview;
-    }
-    if (!modern) modern = host;
+    UIWindow *hostWin = host.window;
+    if (!hostWin) return nil;
 
-    if (gTEBatteryNativeItemView && gTEBatteryNativeItemView.window &&
-        [gTEBatteryNativeItemView isDescendantOfView:modern] &&
+    if (gTEBatteryNativeItemView && gTEBatteryNativeItemView.window == hostWin &&
         TEViewVisibleForStatusBar(gTEBatteryNativeItemView)) {
         return gTEBatteryNativeItemView;
     }
 
-    UIView *best = nil;
-    NSMutableArray *queue = [NSMutableArray arrayWithObject:modern];
-    NSUInteger head = 0;
-    NSUInteger scanned = 0;
-    NSMutableString *diagViews = [NSMutableString string];
-    int scanSeq = 0;
+    NSMutableArray *windows = [NSMutableArray array];
+    if (hostWin) [windows addObject:hostWin];
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        if (!w || w == hostWin) continue;
+        if (w.hidden || w.alpha <= 0.01 || w.bounds.size.width < 20.0) continue;
+        NSString *wc = NSStringFromClass([w class]) ?: @"";
+        if ([wc rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
+        [windows addObject:w];
+    }
+
     static int sScanLogs = 0;
-    while (head < queue.count && scanned < 500) {
-        UIView *v = queue[head++];
-        scanned++;
-        if (v == gTEOverlayContentView || v == gTECoverMirrorView) continue;
-        if ([v isDescendantOfView:gTEOverlayContentView]) continue;
-        for (UIView *sub in v.subviews) [queue addObject:sub];
-        NSString *cls = NSStringFromClass([v class]) ?: @"";
-        if ([cls rangeOfString:@"Battery"].location == NSNotFound) continue;
-        if ([cls rangeOfString:@"Charging"].location != NSNotFound) continue;
-        if (sScanLogs < 6 && diagViews.length < 900) {
-            CGRect dr = [v convertRect:v.bounds toView:modern];
-            [diagViews appendFormat:@"%@(%.1f,%.1f,%.1fx%.1f vis=%d) ", cls, dr.origin.x, dr.origin.y, dr.size.width, dr.size.height, TEViewVisibleForStatusBar(v) ? 1 : 0];
+    NSMutableString *diagNear = [NSMutableString string];
+    UIView *bestStrong = nil;
+    UIView *bestBattery = nil;
+    UIView *bestGeom = nil;
+    UIWindow *bestGeomWin = nil;
+    CGFloat bestGeomScore = -1.0;
+    CGFloat screenW = TEOverlayScreenSize().width;
+
+    for (UIWindow *w in windows) {
+        if (!w || w.hidden || w.alpha <= 0.01) continue;
+        NSMutableArray *queue = [NSMutableArray arrayWithObject:w];
+        NSUInteger head = 0, scanned = 0;
+        while (head < queue.count && scanned < 2200) {
+            UIView *v = queue[head++];
+            scanned++;
+            if (TEViewIsOurOverlayTree(v)) continue;
+            for (UIView *sub in v.subviews) [queue addObject:sub];
+            if (!TEViewVisibleForStatusBar(v)) continue;
+            CGRect r = [v convertRect:v.bounds toView:w];
+            NSString *cls = NSStringFromClass([v class]) ?: @"";
+            NSString *lcls = [cls lowercaseString];
+            BOOL nearTopRight = (r.origin.x > screenW - 95.0 && r.origin.y < 52.0 &&
+                                 r.origin.x < screenW + 10.0);
+            BOOL smallBarSize = (r.size.width >= 12.0 && r.size.width <= 55.0 &&
+                                 r.size.height >= 6.0 && r.size.height <= 30.0);
+            if (!nearTopRight || !smallBarSize) continue;
+            BOOL clsBattery = ([lcls rangeOfString:@"battery"].location != NSNotFound);
+            if (sScanLogs < 24 && diagNear.length < 1200 && (clsBattery || w == hostWin)) {
+                [diagNear appendFormat:@"%@|%@(%.1f,%.1f,%.1fx%.1f)%s ", cls, NSStringFromClass([w class]),
+                 r.origin.x, r.origin.y, r.size.width, r.size.height, clsBattery ? "*" : ""];
+            }
+            if (clsBattery) {
+                if ([lcls rangeOfString:@"charging"].location != NSNotFound) continue;
+                if ([lcls rangeOfString:@"itemview"].location != NSNotFound) {
+                    if (!bestStrong && w == hostWin) bestStrong = v;
+                    if (!bestStrong) bestStrong = v;
+                } else if (!bestBattery && w == hostWin) {
+                    bestBattery = v;
+                } else if (!bestBattery) {
+                    bestBattery = v;
+                }
+                continue;
+            }
+            if (w == hostWin) {
+                // 几何兜底：状态栏最右侧、电池比例的小视图
+                CGFloat ratio = r.size.width / MAX(1.0, r.size.height);
+                if (r.size.width >= 18.0 && r.size.width <= 44.0 &&
+                    r.size.height >= 8.0 && r.size.height <= 24.0 &&
+                    ratio >= 1.4 && ratio <= 3.2) {
+                    CGFloat score = r.origin.x + (ratio >= 1.8 && ratio <= 2.6 ? 30.0 : 0.0);
+                    if ([lcls rangeOfString:@"wifi"].location != NSNotFound) score -= 100.0;
+                    if (score > bestGeomScore) { bestGeomScore = score; bestGeom = v; bestGeomWin = w; }
+                }
+            }
         }
-        CGRect r = [v convertRect:v.bounds toView:modern];
-        if (r.size.width < 12.0 || r.size.width > 60.0) continue;
-        if (r.size.height < 6.0 || r.size.height > 30.0) continue;
-        if (!TEViewVisibleForStatusBar(v)) continue;
-        if ([cls rangeOfString:@"BatteryItemView"].location != NSNotFound) {
-            best = v;
-            break;
-        }
-        if (!best) best = v;
     }
-    if (sScanLogs < 6) {
-        sScanLogs++;
-        TEIconDiag3(@"batt scan host=%@ modern=%@ best=%@ views=[%@]",
-                    NSStringFromClass([host class]), NSStringFromClass([modern class]),
-                    best ? NSStringFromClass([best class]) : @"nil", diagViews);
-    }
-    (void)scanSeq;
-    if (best && best != gTEBatteryNativeItemView) {
-        [gTEBatteryNativeItemView release];
-        gTEBatteryNativeItemView = [best retain];
-    } else if (!best && gTEBatteryNativeItemView) {
+
+    UIView *best = bestStrong ?: bestBattery ?: bestGeom;
+    (void)bestGeomWin;
+    if (!best && gTEBatteryNativeItemView) {
         [gTEBatteryNativeItemView release];
         gTEBatteryNativeItemView = nil;
+    }
+    if (best) {
+        if (sScanLogs < 24) {
+            sScanLogs++;
+            CGRect br = [best convertRect:best.bounds toView:hostWin];
+            TEIconDiag3(@"bscan host=%@ hwin=%@ best=%@ f=(%.1f,%.1f,%.1fx%.1f) near=[%@]",
+                        NSStringFromClass([host class]), NSStringFromClass([hostWin class]),
+                        NSStringFromClass([best class]), br.origin.x, br.origin.y, br.size.width, br.size.height, diagNear);
+        }
+        if (best != gTEBatteryNativeItemView) {
+            [gTEBatteryNativeItemView release];
+            gTEBatteryNativeItemView = [best retain];
+        }
+    } else if (sScanLogs < 24) {
+        sScanLogs++;
+        TEIconDiag3(@"bscan host=%@ hwin=%@ best=NIL near=[%@]",
+                    NSStringFromClass([host class]), NSStringFromClass([hostWin class]), diagNear);
     }
     return gTEBatteryNativeItemView;
 }
