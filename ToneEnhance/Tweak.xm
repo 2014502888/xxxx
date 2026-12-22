@@ -5613,8 +5613,22 @@ static void TEReloadOverlayFeatureFlags(void) {
     gTETimeShowLockCached = TEPrefBool(kTimeOverlayShowOnLockKey, NO);
 }
 
+// v2.7.57: App 自己的状态栏（SwitcherWindow 里的 modern）此刻是否可见；通知中心收起回 App 时，它先于 CoverSheet 消失而恢复，
+// 用它来提前结束「通知中心白色样式」，避免 App 内从通知中心返回时先白一下再变黑。
+static BOOL TEAppStatusBarVisibleNow(void) {
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        if (!w) continue;
+        NSString *wc = NSStringFromClass([w class]) ?: @"";
+        if ([wc rangeOfString:@"SwitcherWindow"].location == NSNotFound) continue;
+        if (w.hidden || w.alpha <= 0.01) continue;
+        NSInteger c = 0;
+        if (TEFindVisibleStatusBarModernDeep(w, w, &c)) return YES;
+    }
+    return NO;
+}
+
 static void TEOverlayCurrentStyle(UIColor **outColor, UIColor **outShadow, CGSize *outOffset) {
-    BOOL cover = gTECurrentCover;
+    BOOL cover = gTECurrentCover && !TEAppStatusBarVisibleNow();
     UIColor *shadow = cover ? nil : gTEStatusBarTimeShadowColor;
     UIColor *color = cover ? [UIColor whiteColor] : (gTEStatusBarTimeTextColor ?: [UIColor whiteColor]);
     CGSize offset = cover ? CGSizeZero : gTEStatusBarTimeShadowOffset;
