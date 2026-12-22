@@ -5498,6 +5498,8 @@ static UIView *TEGraceWrapForPageView(UIView *pageView) {
     return gTEGraceWrapView;
 }
 
+static UIView *TEFindModernInWindow(UIWindow *win);
+
 static UIView *TEFindStatusBarHostView(void) {
     // iOS 15 实测有四套状态栏实例：
     // 1) 主屏/锁屏：UIStatusBarWindow 里的 UIStatusBar_Modern（alpha=1）；
@@ -5531,6 +5533,10 @@ static UIView *TEFindStatusBarHostView(void) {
         NSInteger ccnt = 0;
         UIView *cm = TEFindVisibleStatusBarModernDeep(coverWin, coverWin, &ccnt);
         if (cm) return TEOverlayHostFromStatusBarModern(cm);
+    }
+    if (statusWin && TEControlCenterPresented()) {
+        UIView *ccM = TEFindModernInWindow(statusWin);
+        if (ccM) return TEOverlayHostFromStatusBarModern(ccM);
     }
     if (statusWin) {
         UIView *modern = TEFindVisibleStatusBarModernInView(statusWin, 0);
@@ -6216,9 +6222,11 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
             sForceModern.alpha = 1.0;
         }];
     }
-    if (sForceModernSB && sForceModernSB.alpha < 0.999) {
+    if (sForceModernSB && (sForceModernSB.alpha < 0.999 || sForceModernSB.hidden || sForceModernSB.layer.opacity < 0.99)) {
         [UIView performWithoutAnimation:^{
             sForceModernSB.alpha = 1.0;
+            sForceModernSB.hidden = NO;
+            sForceModernSB.layer.opacity = 1.0f;
         }];
     }
 }
