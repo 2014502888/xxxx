@@ -6656,8 +6656,36 @@ static UIView *TEFindNativeBatteryItemView(void) {
         }
     } else if (sScanLogs < 24) {
         sScanLogs++;
-        TEIconDiag3(@"bscan host=%@ hwin=%@ best=NIL near=[%@]",
-                    NSStringFromClass([host class]), NSStringFromClass([hostWin class]), diagNear);
+        NSMutableString *winInfo = [NSMutableString string];
+        for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+            if (!w) continue;
+            if (winInfo.length < 600) {
+                [winInfo appendFormat:@"%@(h=%d a=%.2f lv=%.0f %.0fx%.0f) ",
+                 NSStringFromClass([w class]), w.hidden ? 1 : 0, w.alpha, (double)w.windowLevel,
+                 w.bounds.size.width, w.bounds.size.height];
+            }
+        }
+        NSMutableString *allBatt = [NSMutableString string];
+        for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+            if (!w) continue;
+            NSMutableArray *q = [NSMutableArray arrayWithObject:w];
+            NSUInteger h = 0, sc = 0;
+            while (h < q.count && sc < 2500) {
+                UIView *v = q[h++]; sc++;
+                if (TEViewIsOurOverlayTree(v)) continue;
+                for (UIView *sub in v.subviews) [q addObject:sub];
+                NSString *cls = NSStringFromClass([v class]) ?: @"";
+                NSString *lcls = [cls lowercaseString];
+                if ([lcls rangeOfString:@"battery"].location == NSNotFound) continue;
+                if (allBatt.length > 800) break;
+                CGRect r = [v convertRect:v.bounds toView:w];
+                [allBatt appendFormat:@"%@|%@(%.0f,%.0f,%.0fx%.0f,v%d) ",
+                 cls, NSStringFromClass([w class]), r.origin.x, r.origin.y,
+                 r.size.width, r.size.height, TEViewVisibleForStatusBar(v) ? 1 : 0];
+            }
+        }
+        TEIconDiag3(@"bscan host=%@ hwin=%@ best=NIL near=[%@] wins=[%@] allBatt=[%@]",
+                    NSStringFromClass([host class]), NSStringFromClass([hostWin class]), diagNear, winInfo, allBatt);
     }
     return gTEBatteryNativeItemView;
 }
@@ -6695,6 +6723,22 @@ static void TERenderBatteryPercentOverlay(UIColor *statusColor) {
                                               r.origin.y + (r.size.height - textH) * 0.5 - 0.5,
                                               textW, textH);
     gTEBatteryPercentLabel.hidden = NO;
+    static int sLabelLogCount = 0;
+    NSString *nowKey = [NSString stringWithFormat:@"%@|%.0f,%.0f,%.0fx%.0f|%d|%@|%@|h%d",
+                        text, r.origin.x, r.origin.y, r.size.width, r.size.height,
+                        gTEBatteryPercentValue, txtColor, NSStringFromClass([item class]),
+                        gTEBatteryPercentLabel.hidden ? 1 : 0];
+    static NSString *sLastLabelKey = nil;
+    if ((!sLastLabelKey || ![sLastLabelKey isEqualToString:nowKey]) && sLabelLogCount < 20) {
+        sLabelLogCount++;
+        [sLastLabelKey release];
+        sLastLabelKey = [nowKey copy];
+        TEIconDiag3(@"pct label %@ statusColor=%@ txt=%@ frame=(%.1f,%.1f,%.1fx%.1f) item=%@ r=(%.1f,%.1f,%.1fx%.1f)",
+                    text, statusColor, txtColor,
+                    gTEBatteryPercentLabel.frame.origin.x, gTEBatteryPercentLabel.frame.origin.y,
+                    gTEBatteryPercentLabel.frame.size.width, gTEBatteryPercentLabel.frame.size.height,
+                    NSStringFromClass([item class]), r.origin.x, r.origin.y, r.size.width, r.size.height);
+    }
 }
 
 static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics) {
