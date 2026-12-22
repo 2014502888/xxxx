@@ -6653,12 +6653,11 @@ static UIColor *TEContrastColorForOverlay(UIColor *color) {
         }
     }
     CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    // v2.7.76: 对齐参考图 iOS26 液态玻璃电池数字色（数字透出壁纸色）：
-    // 白色状态栏图标/深蓝壁纸 -> #223C6D；黑色状态栏图标/浅蓝壁纸 -> #75CBFA
+    // v2.7.77: 白色状态栏图标/深蓝壁纸 -> #223C6D；黑色状态栏图标/浅色壁纸 -> 白色
     if (lum > 0.55) {
         return [UIColor colorWithRed:(34.0 / 255.0) green:(60.0 / 255.0) blue:(109.0 / 255.0) alpha:1.0];
     }
-    return [UIColor colorWithRed:(117.0 / 255.0) green:(203.0 / 255.0) blue:(250.0 / 255.0) alpha:1.0];
+    return [UIColor whiteColor];
 }
 
 static BOOL TEViewIsOurOverlayTree(UIView *v) {
@@ -6820,7 +6819,7 @@ static void TERenderBatteryPercentOverlay(UIColor *statusColor) {
     // 电池图标右侧有正极小凸起，数字主体居中在左侧电池体内
     CGFloat nubW = MAX(2.0, round(r.size.height * 0.26));
     CGFloat bodyW = MAX(6.0, r.size.width - nubW);
-    CGFloat fontSize = MIN(15.0, MAX(8.0, round(r.size.height * 0.92)));
+    CGFloat fontSize = MIN(15.0, MAX(8.0, r.size.height * 0.90));
     UIFont *font = [UIFont monospacedDigitSystemFontOfSize:fontSize weight:UIFontWeightBold];
     NSString *text = [NSString stringWithFormat:@"%d", gTEBatteryPercentValue];
     gTEBatteryPercentLabel.font = font;
