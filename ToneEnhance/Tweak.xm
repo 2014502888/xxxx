@@ -5670,16 +5670,16 @@ static UIColor *gTESysIconBarTintColor = nil;
 static CGFloat gTESysIconBarRenderedScale = 100.0;
 static CGPoint gTESysIconBarRenderedOffset = {0.0, 0.0};
 
-// v2.7.74 图标顺序：定位、VPN、蓝牙 自适应前3；锁定固定第4；闹钟第5；专注、耳机、静音依次自适应（缺省不占位）
+// v2.7.76 图标顺序：定位 → VPN → 锁定（固定第3）→ 静音 → 蓝牙 → 闹钟 → 专注 → 耳机（缺省不占位）
 static const TESysIconKind kTESysIconOrder[] = {
     TESysIconKindLocation,
     TESysIconKindVPN,
-    TESysIconKindBluetooth,
     TESysIconKindRotationLock,
+    TESysIconKindMute,
+    TESysIconKindBluetooth,
     TESysIconKindAlarm,
     TESysIconKindQuietMode,
-    TESysIconKindHeadphones,
-    TESysIconKindMute
+    TESysIconKindHeadphones
 };
 #define kTESysIconOrderCount (sizeof(kTESysIconOrder) / sizeof(kTESysIconOrder[0]))
 
@@ -6653,8 +6653,12 @@ static UIColor *TEContrastColorForOverlay(UIColor *color) {
         }
     }
     CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    // v2.7.74: 白色状态栏（浅色图标）电池内数字用浅灰；深色状态栏保持白字
-    return (lum > 0.55) ? [UIColor colorWithWhite:0.78 alpha:1.0] : [UIColor whiteColor];
+    // v2.7.76: 对齐参考图 iOS26 液态玻璃电池数字色（数字透出壁纸色）：
+    // 白色状态栏图标/深蓝壁纸 -> #223C6D；黑色状态栏图标/浅蓝壁纸 -> #75CBFA
+    if (lum > 0.55) {
+        return [UIColor colorWithRed:(34.0 / 255.0) green:(60.0 / 255.0) blue:(109.0 / 255.0) alpha:1.0];
+    }
+    return [UIColor colorWithRed:(117.0 / 255.0) green:(203.0 / 255.0) blue:(250.0 / 255.0) alpha:1.0];
 }
 
 static BOOL TEViewIsOurOverlayTree(UIView *v) {
