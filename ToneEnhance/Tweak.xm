@@ -2223,6 +2223,22 @@ static void TECCSensorStatusDidMoveHook(id self, SEL _cmd) {
     TECCSensorStatusApplyHidden(self);
 }
 
+// v2.8.4: 运营商名称隐藏（按 Flex3 补丁“运营商名称修改”的思路，把运营商名置为空格）
+static void TECarrierOperatorNameSetHook(id self, SEL _cmd, id name) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, @" ");
+}
+
+static void TECarrierOperatorNameForSlotHook(id self, SEL _cmd, id name, id slot) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, id, id))orig)(self, _cmd, @" ", slot);
+}
+
+static id TECarrierOperatorNameGetHook(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    return @" ";
+}
+
 static void TEInstallSpringBoardFeatureHooks(void) {
     static BOOL sFrameworksLoaded = NO;
     if (!sFrameworksLoaded) {
@@ -2370,6 +2386,11 @@ static void TEInstallSpringBoardFeatureHooks(void) {
     TEHookClassSelector("CCUISensorStatusView", "setAlpha:", (IMP)TECCSensorStatusSetAlphaHook);
     TEHookClassSelector("CCUISensorStatusView", "setHidden:", (IMP)TECCSensorStatusSetHiddenHook);
     TEHookClassSelector("CCUISensorStatusView", "didMoveToWindow", (IMP)TECCSensorStatusDidMoveHook);
+
+    // 19. 隐藏状态栏运营商名称（中国移动等），按 Flex3 思路把运营商名改成空格
+    TEHookClassSelector("SBTelephonyManager", "_reallySetOperatorName:", (IMP)TECarrierOperatorNameSetHook);
+    TEHookClassSelector("SBTelephonyManager", "_reallySetOperatorName:forSlot:", (IMP)TECarrierOperatorNameForSlotHook);
+    TEHookClassSelector("SBTelephonyManager", "operatorName", (IMP)TECarrierOperatorNameGetHook);
 }
 #pragma mark - 状态栏自定义（网速 / 电池温度电流 / 充电瓦数 / 自定义时间）
 
