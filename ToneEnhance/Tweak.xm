@@ -5589,6 +5589,7 @@ static void TEAttachOverlayContentToStatusBarHost(void) {
         }
     }
     if (!host) {
+        if (gTEOverlayHostView && gTEOverlayHostView.window && (TEOverlayCoverSheetPresented() || TEControlCenterPresented())) return; // v2.7.50: 过渡空窗保留上一宿主
         gTEOverlayHostView = nil;
         return;
     }
@@ -5884,6 +5885,7 @@ static void TEDiagFlush(void) {
     CFPreferencesAppSynchronize(CFSTR("com.chinapost.toneenhance.diag"));
 }
 static void TEDiagLog(NSString *fmt, ...) {
+    return; // v2.7.50: 关闭诊断日志，避免转场时写盘
     va_list ap;
     va_start(ap, fmt);
     NSString *s = [[NSString alloc] initWithFormat:fmt arguments:ap];
