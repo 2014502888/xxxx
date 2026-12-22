@@ -5651,6 +5651,8 @@ static uint32_t gTESysIconShowMask = kTESysIconAllShowMask;
 static TESysIconKind gTESysIconCurrentKind = TESysIconKindNone;
 // 记录 SpringBoard 当前实际启用了哪些系统图标（与用户开关分离，用于自绘）
 static uint32_t gTESysIconActiveMask = 0;
+// v2.7.75: 延迟到 SpringBoard 启动完成后再查询 ringerControl，避免 %ctor 早期初始化 SpringBoard 私有单例导致安全模式
+static BOOL gTESysIconRingerQueryReady = NO;
 
 // 记录每个图标对应的 SpringBoard 内部 item 编号，供非上下文路径复用
 static NSInteger gTESysIconItemIDs[9][6];
@@ -5797,18 +5799,6 @@ static BOOL TESysIconBluetoothIsOn(BOOL *outKnown) {
 
 static BOOL TESysIconRingerMutedIsOn(BOOL *outKnown) {
     if (outKnown) *outKnown = NO;
-    Class mediaCls = objc_getClass("SBMediaController");
-    if (mediaCls) {
-        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-        if ([(id)mediaCls respondsToSelector:sharedSel]) {
-            id mc = ((id (*)(id, SEL))objc_msgSend)((id)mediaCls, sharedSel);
-            SEL mSel = NSSelectorFromString(@"isRingerMuted");
-            if (mc && [mc respondsToSelector:mSel]) {
-                if (outKnown) *outKnown = YES;
-                return ((BOOL (*)(id, SEL))objc_msgSend)(mc, mSel);
-            }
-        }
-    }
     Class wsCls = objc_getClass("SBMainWorkspace");
     if (!wsCls) return NO;
     SEL sharedSel = NSSelectorFromString(@"sharedInstance");
@@ -5861,19 +5851,21 @@ static void TESysIconSyncPrefs(void) {
         sLastBT = curBT;
         TEIconDiag3(@"BT sync known=%d on=%d cls=%d", btKnown ? 1 : 0, btOn ? 1 : 0, objc_getClass("BluetoothManager") ? 1 : 0);
     }
-    BOOL ringerKnown = NO;
-    BOOL ringerMuted = TESysIconRingerMutedIsOn(&ringerKnown);
-    uint32_t muteBit = (1u << (TESysIconKindMute - 1));
-    if (ringerKnown) {
-        if (ringerMuted) gTESysIconActiveMask |= muteBit;
-        else gTESysIconActiveMask &= ~muteBit;
-    }
-    static int sLastRinger = -1;
-    int curRinger = ringerKnown ? (ringerMuted ? 1 : 0) : -1;
-    if (curRinger != sLastRinger) {
-        sLastRinger = curRinger;
-        TEIconDiag3(@"ringer sync known=%d muted=%d ws=%d rc=%d", ringerKnown ? 1 : 0, ringerMuted ? 1 : 0,
-                    objc_getClass("SBMainWorkspace") ? 1 : 0, objc_getClass("SBRingerControl") ? 1 : 0);
+    if (gTESysIconRingerQueryReady) {
+        BOOL ringerKnown = NO;
+        BOOL ringerMuted = TESysIconRingerMutedIsOn(&ringerKnown);
+        uint32_t muteBit = (1u << (TESysIconKindMute - 1));
+        if (ringerKnown) {
+            if (ringerMuted) gTESysIconActiveMask |= muteBit;
+            else gTESysIconActiveMask &= ~muteBit;
+        }
+        static int sLastRinger = -1;
+        int curRinger = ringerKnown ? (ringerMuted ? 1 : 0) : -1;
+        if (curRinger != sLastRinger) {
+            sLastRinger = curRinger;
+            TEIconDiag3(@"ringer sync known=%d muted=%d ws=%d rc=%d", ringerKnown ? 1 : 0, ringerMuted ? 1 : 0,
+                        objc_getClass("SBMainWorkspace") ? 1 : 0, objc_getClass("SBRingerControl") ? 1 : 0);
+        }
     }
 }
 
@@ -5884,7 +5876,7 @@ static void TESysIconRecordActive(TESysIconKind kind, BOOL active) {
         BOOL btOn = TESysIconBluetoothIsOn(&btKnown);
         if (btKnown) active = btOn;
     }
-    if (kind == TESysIconKindMute) {
+    if (kind == TESysIconKindMute && gTESysIconRingerQueryReady) {
         BOOL ringerKnown = NO;
         BOOL ringerMuted = TESysIconRingerMutedIsOn(&ringerKnown);
         if (ringerKnown) active = ringerMuted;
@@ -6012,18 +6004,6 @@ static void TESysIconRingerNotifyCallback(CFNotificationCenterRef center, void *
     TESysIconRingerRefreshSoon();
 }
 
-static void TESysIconRingerSetMutedHook(id self, SEL _cmd, BOOL muted) {
-    IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, muted);
-    TESysIconRingerRefreshSoon();
-}
-
-static void TESysIconRingerSetMutedLongHook(id self, SEL _cmd, BOOL muted, BOOL feedback, id reason, unsigned int clientType) {
-    IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (orig) ((void (*)(id, SEL, BOOL, BOOL, id, unsigned int))orig)(self, _cmd, muted, feedback, reason, clientType);
-    TESysIconRingerRefreshSoon();
-}
-
 static void TEInstallSystemIconHooks(void) {
     Class cls = objc_getClass("SBStatusBarStateAggregator");
     if (!cls) return;
@@ -6039,10 +6019,8 @@ static void TEInstallSystemIconHooks(void) {
     TEHookClassSelector("SBStatusBarStateAggregator", "_setItem:enabled:", (IMP)TESysIconSetItemEnabledHook);
     TEHookClassSelector("SBStatusBarStateAggregator", "_setItem:enabled:inList:itemPostState:", (IMP)TESysIconSetItemEnabledLongHook);
     TEHookClassSelector("SBStatusBarStateAggregator", "_updateMuteItem", (IMP)TESysIconUpdateMuteHook);
-    // v2.7.74 静音图标：iOS15 普通静音键机型状态栏没有静音条目，直接监听 SBRingerControl 状态
-    TEHookClassSelector("SBRingerControl", "setRingerMuted:", (IMP)TESysIconRingerSetMutedHook);
-    TEHookClassSelector("SBRingerControl", "setRingerMuted:withFeedback:reason:clientType:", (IMP)TESysIconRingerSetMutedLongHook);
-    TEHookClassSelector("SBMediaController", "setRingerMuted:", (IMP)TESysIconRingerSetMutedHook);
+    // v2.7.75 静音图标：只监听系统的静音状态变化通知，不再 hook SBRingerControl/SBMediaController，
+    // 也避免启动早期访问私有单例；状态查询延迟到 SpringBoard 启动完成后再做。
     static BOOL sRingerNotifyRegistered = NO;
     if (!sRingerNotifyRegistered) {
         sRingerNotifyRegistered = YES;
@@ -7650,6 +7628,13 @@ static void TEStartStatusOverlayServices(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         TEOverlayTick();
+    });
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        gTESysIconRingerQueryReady = YES;
+        TESysIconSyncPrefs();
+        TERefreshOverlayVisibilityAndStyle();
     });
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
