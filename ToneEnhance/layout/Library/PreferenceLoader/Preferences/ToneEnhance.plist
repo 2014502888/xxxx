@@ -443,6 +443,18 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>sysIconMute</string>
+			<key>label</key>
+			<string>显示静音图标</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSTableCell</string>
 			<key>key</key>
 			<string>te_iconStyleInline</string>

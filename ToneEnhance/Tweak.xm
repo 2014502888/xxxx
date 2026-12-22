@@ -5632,6 +5632,7 @@ typedef NS_ENUM(NSInteger, TESysIconKind) {
     TESysIconKindQuietMode = 5,
     TESysIconKindAlarm = 6,
     TESysIconKindHeadphones = 7,
+    TESysIconKindMute = 8,
 };
 
 static NSString * const kSysIconLocationKey     = @"sysIconLocation";
@@ -5641,8 +5642,9 @@ static NSString * const kSysIconRotationLockKey = @"sysIconRotationLock";
 static NSString * const kSysIconQuietModeKey    = @"sysIconQuietMode";
 static NSString * const kSysIconAlarmKey        = @"sysIconAlarm";
 static NSString * const kSysIconHeadphonesKey   = @"sysIconHeadphones";
+static NSString * const kSysIconMuteKey         = @"sysIconMute";
 
-#define kTESysIconKindCount 7
+#define kTESysIconKindCount 8
 #define kTESysIconAllShowMask ((1u << kTESysIconKindCount) - 1u)
 
 static uint32_t gTESysIconShowMask = kTESysIconAllShowMask;
@@ -5651,20 +5653,33 @@ static TESysIconKind gTESysIconCurrentKind = TESysIconKindNone;
 static uint32_t gTESysIconActiveMask = 0;
 
 // 记录每个图标对应的 SpringBoard 内部 item 编号，供非上下文路径复用
-static NSInteger gTESysIconItemIDs[8][6];
-static int gTESysIconItemIDCounts[8];
+static NSInteger gTESysIconItemIDs[9][6];
+static int gTESysIconItemIDCounts[9];
 
 // 主题图标缓存（按 TESysIconKind 索引）
-static UIImage *gTESysIconCachedImages[8];
-static BOOL gTESysIconImageTried[8];
+static UIImage *gTESysIconCachedImages[9];
+static BOOL gTESysIconImageTried[9];
 
 // 系统图标自绘条（使用电话助手内置主题 System PNG）
 static UIView *gTESysIconBarView = nil;
-static UIImageView *gTESysIconBarImageViews[8] = {0};
+static UIImageView *gTESysIconBarImageViews[9] = {0};
 static uint32_t gTESysIconBarRenderedMask = 0xFFFFFFFFu;
 static UIColor *gTESysIconBarTintColor = nil;
 static CGFloat gTESysIconBarRenderedScale = 100.0;
 static CGPoint gTESysIconBarRenderedOffset = {0.0, 0.0};
+
+// v2.7.74 图标顺序：定位、VPN、蓝牙 自适应前3；锁定固定第4；闹钟第5；专注、耳机、静音依次自适应（缺省不占位）
+static const TESysIconKind kTESysIconOrder[] = {
+    TESysIconKindLocation,
+    TESysIconKindVPN,
+    TESysIconKindBluetooth,
+    TESysIconKindRotationLock,
+    TESysIconKindAlarm,
+    TESysIconKindQuietMode,
+    TESysIconKindHeadphones,
+    TESysIconKindMute
+};
+#define kTESysIconOrderCount (sizeof(kTESysIconOrder) / sizeof(kTESysIconOrder[0]))
 
 static NSString *TESysIconFileNameForKind(TESysIconKind kind) {
     switch (kind) {
@@ -5675,6 +5690,7 @@ static NSString *TESysIconFileNameForKind(TESysIconKind kind) {
         case TESysIconKindQuietMode: return @"QuietMode.png";
         case TESysIconKindAlarm: return @"Alarm.png";
         case TESysIconKindHeadphones: return @"BTHeadphones.png";
+        case TESysIconKindMute: return @"Mute.png";
         default: return nil;
     }
 }
@@ -5712,6 +5728,7 @@ static UIImage *TESysIconImageForKind(TESysIconKind kind) {
                 case TESysIconKindQuietMode: bytes = kTEIconData_QuietMode; len = kTEIconDataLen_QuietMode; break;
                 case TESysIconKindAlarm: bytes = kTEIconData_Alarm; len = kTEIconDataLen_Alarm; break;
                 case TESysIconKindHeadphones: bytes = kTEIconData_BTHeadphones; len = kTEIconDataLen_BTHeadphones; break;
+                case TESysIconKindMute: bytes = kTEIconData_Mute; len = kTEIconDataLen_Mute; break;
                 default: break;
             }
             if (bytes && len > 0) {
@@ -5737,6 +5754,7 @@ static uint32_t TESysIconReadShowMask(void) {
     if (TEPrefBool(kSysIconQuietModeKey, YES)) mask |= (1u << (TESysIconKindQuietMode - 1));
     if (TEPrefBool(kSysIconAlarmKey, YES)) mask |= (1u << (TESysIconKindAlarm - 1));
     if (TEPrefBool(kSysIconHeadphonesKey, YES)) mask |= (1u << (TESysIconKindHeadphones - 1));
+    if (TEPrefBool(kSysIconMuteKey, YES)) mask |= (1u << (TESysIconKindMute - 1));
     return mask;
 }
 
@@ -5777,6 +5795,57 @@ static BOOL TESysIconBluetoothIsOn(BOOL *outKnown) {
     return NO;
 }
 
+static BOOL TESysIconRingerMutedIsOn(BOOL *outKnown) {
+    if (outKnown) *outKnown = NO;
+    Class mediaCls = objc_getClass("SBMediaController");
+    if (mediaCls) {
+        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+        if ([(id)mediaCls respondsToSelector:sharedSel]) {
+            id mc = ((id (*)(id, SEL))objc_msgSend)((id)mediaCls, sharedSel);
+            SEL mSel = NSSelectorFromString(@"isRingerMuted");
+            if (mc && [mc respondsToSelector:mSel]) {
+                if (outKnown) *outKnown = YES;
+                return ((BOOL (*)(id, SEL))objc_msgSend)(mc, mSel);
+            }
+        }
+    }
+    Class wsCls = objc_getClass("SBMainWorkspace");
+    if (!wsCls) return NO;
+    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+    if (![(id)wsCls respondsToSelector:sharedSel]) return NO;
+    id ws = ((id (*)(id, SEL))objc_msgSend)((id)wsCls, sharedSel);
+    if (!ws) return NO;
+    id rc = nil;
+    SEL rcSel = NSSelectorFromString(@"ringerControl");
+    if ([ws respondsToSelector:rcSel]) {
+        rc = ((id (*)(id, SEL))objc_msgSend)(ws, rcSel);
+    }
+    if (!rc) return NO;
+    SEL mSel = NSSelectorFromString(@"isRingerMuted");
+    if ([rc respondsToSelector:mSel]) {
+        if (outKnown) *outKnown = YES;
+        return ((BOOL (*)(id, SEL))objc_msgSend)(rc, mSel);
+    }
+    mSel = NSSelectorFromString(@"ringerMuted");
+    if ([rc respondsToSelector:mSel]) {
+        if (outKnown) *outKnown = YES;
+        return ((BOOL (*)(id, SEL))objc_msgSend)(rc, mSel);
+    }
+    mSel = NSSelectorFromString(@"lastSavedRingerMutedState");
+    if ([rc respondsToSelector:mSel]) {
+        if (outKnown) *outKnown = YES;
+        return ((BOOL (*)(id, SEL))objc_msgSend)(rc, mSel);
+    }
+    Ivar iv = class_getInstanceVariable(object_getClass(rc), "_ringerMuted");
+    if (iv) {
+        if (outKnown) *outKnown = YES;
+        return (*(BOOL *)((char *)(__bridge void *)rc + ivar_getOffset(iv))) ? YES : NO;
+    }
+    return NO;
+}
+
+static void TESysIconRingerRefreshSoon(void);
+
 static void TESysIconSyncPrefs(void) {
     gTESysIconShowMask = TESysIconReadShowMask();
     BOOL btKnown = NO;
@@ -5792,6 +5861,20 @@ static void TESysIconSyncPrefs(void) {
         sLastBT = curBT;
         TEIconDiag3(@"BT sync known=%d on=%d cls=%d", btKnown ? 1 : 0, btOn ? 1 : 0, objc_getClass("BluetoothManager") ? 1 : 0);
     }
+    BOOL ringerKnown = NO;
+    BOOL ringerMuted = TESysIconRingerMutedIsOn(&ringerKnown);
+    uint32_t muteBit = (1u << (TESysIconKindMute - 1));
+    if (ringerKnown) {
+        if (ringerMuted) gTESysIconActiveMask |= muteBit;
+        else gTESysIconActiveMask &= ~muteBit;
+    }
+    static int sLastRinger = -1;
+    int curRinger = ringerKnown ? (ringerMuted ? 1 : 0) : -1;
+    if (curRinger != sLastRinger) {
+        sLastRinger = curRinger;
+        TEIconDiag3(@"ringer sync known=%d muted=%d ws=%d rc=%d", ringerKnown ? 1 : 0, ringerMuted ? 1 : 0,
+                    objc_getClass("SBMainWorkspace") ? 1 : 0, objc_getClass("SBRingerControl") ? 1 : 0);
+    }
 }
 
 static void TESysIconRecordActive(TESysIconKind kind, BOOL active) {
@@ -5800,6 +5883,11 @@ static void TESysIconRecordActive(TESysIconKind kind, BOOL active) {
         BOOL btKnown = NO;
         BOOL btOn = TESysIconBluetoothIsOn(&btKnown);
         if (btKnown) active = btOn;
+    }
+    if (kind == TESysIconKindMute) {
+        BOOL ringerKnown = NO;
+        BOOL ringerMuted = TESysIconRingerMutedIsOn(&ringerKnown);
+        if (ringerKnown) active = ringerMuted;
     }
     uint32_t bit = (1u << (kind - 1));
     if (active) {
@@ -5864,6 +5952,7 @@ TE_SYS_ICON_UPDATE_WRAPPER(TESysIconUpdateVPNHook, TESysIconKindVPN)
 TE_SYS_ICON_UPDATE_WRAPPER(TESysIconUpdateRotationLockHook, TESysIconKindRotationLock)
 TE_SYS_ICON_UPDATE_WRAPPER(TESysIconUpdateQuietModeHook, TESysIconKindQuietMode)
 TE_SYS_ICON_UPDATE_WRAPPER(TESysIconUpdateAlarmHook, TESysIconKindAlarm)
+TE_SYS_ICON_UPDATE_WRAPPER(TESysIconUpdateMuteHook, TESysIconKindMute)
 #undef TE_SYS_ICON_UPDATE_WRAPPER
 
 // v2.7.69: iOS 的 _setItem:enabled: 原实现内部会继续调用 _setItem:enabled:inList:itemPostState:，
@@ -5910,6 +5999,31 @@ static void TESysIconSetItemEnabledLongHook(id self, SEL _cmd, NSInteger item, B
     if (orig) ((void (*)(id, SEL, NSInteger, BOOL, id, id))orig)(self, _cmd, item, enabled, inList, itemPostState);
 }
 
+static void TESysIconRingerRefreshSoon(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        TESysIconSyncPrefs();
+        TERefreshOverlayVisibilityAndStyle();
+    });
+}
+
+static void TESysIconRingerNotifyCallback(CFNotificationCenterRef center, void *observer,
+                                          CFStringRef name, const void *object, CFDictionaryRef userInfo) {
+    (void)center; (void)observer; (void)name; (void)object; (void)userInfo;
+    TESysIconRingerRefreshSoon();
+}
+
+static void TESysIconRingerSetMutedHook(id self, SEL _cmd, BOOL muted) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, muted);
+    TESysIconRingerRefreshSoon();
+}
+
+static void TESysIconRingerSetMutedLongHook(id self, SEL _cmd, BOOL muted, BOOL feedback, id reason, unsigned int clientType) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL, BOOL, id, unsigned int))orig)(self, _cmd, muted, feedback, reason, clientType);
+    TESysIconRingerRefreshSoon();
+}
+
 static void TEInstallSystemIconHooks(void) {
     Class cls = objc_getClass("SBStatusBarStateAggregator");
     if (!cls) return;
@@ -5924,6 +6038,18 @@ static void TEInstallSystemIconHooks(void) {
     TEHookClassSelector("SBStatusBarStateAggregator", "_updateAlarmItem", (IMP)TESysIconUpdateAlarmHook);
     TEHookClassSelector("SBStatusBarStateAggregator", "_setItem:enabled:", (IMP)TESysIconSetItemEnabledHook);
     TEHookClassSelector("SBStatusBarStateAggregator", "_setItem:enabled:inList:itemPostState:", (IMP)TESysIconSetItemEnabledLongHook);
+    TEHookClassSelector("SBStatusBarStateAggregator", "_updateMuteItem", (IMP)TESysIconUpdateMuteHook);
+    // v2.7.74 静音图标：iOS15 普通静音键机型状态栏没有静音条目，直接监听 SBRingerControl 状态
+    TEHookClassSelector("SBRingerControl", "setRingerMuted:", (IMP)TESysIconRingerSetMutedHook);
+    TEHookClassSelector("SBRingerControl", "setRingerMuted:withFeedback:reason:clientType:", (IMP)TESysIconRingerSetMutedLongHook);
+    TEHookClassSelector("SBMediaController", "setRingerMuted:", (IMP)TESysIconRingerSetMutedHook);
+    static BOOL sRingerNotifyRegistered = NO;
+    if (!sRingerNotifyRegistered) {
+        sRingerNotifyRegistered = YES;
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL,
+                                        TESysIconRingerNotifyCallback, CFSTR("com.apple.springboard.ringerstate"),
+                                        NULL, CFNotificationSuspensionBehaviorCoalesce);
+    }
 
     // v2.7.64: 不再主动调用 SBStatusBarStateAggregator 的 _update*Item（启动期调用会卡死 SpringBoard 主线程，
     // Watchdog 120s 超时）。原生图标在系统正常刷新时由 hook 拦截隐藏并记录启用状态，用户开关只影响自绘显示。
@@ -5969,10 +6095,11 @@ static void TESysIconRenderBar(UIColor *color) {
     const CGFloat iconH = MAX(4.0, round(13.0 * scale));
     const CGFloat gap = MAX(1.0, round(3.0 * scale));
     CGPoint iconOffset = TEIconOffsetPref();
-    CGFloat widths[8] = {0};
+    CGFloat widths[9] = {0};
     CGFloat totalW = 0.0;
     int count = 0;
-    for (int k = 1; k <= kTESysIconKindCount; k++) {
+    for (int oi = 0; oi < (int)kTESysIconOrderCount; oi++) {
+        int k = (int)kTESysIconOrder[oi];
         if ((mask & (1u << (k - 1))) == 0) continue;
         UIImage *img = TESysIconImageForKind((TESysIconKind)k);
         if (!img) continue;
@@ -6018,7 +6145,8 @@ static void TESysIconRenderBar(UIColor *color) {
     }
 
     CGFloat cursor = 0.0;
-    for (int k = 1; k <= kTESysIconKindCount; k++) {
+    for (int oi = 0; oi < (int)kTESysIconOrderCount; oi++) {
+        int k = (int)kTESysIconOrder[oi];
         UIImageView *iv = gTESysIconBarImageViews[k];
         if (!iv) continue;
         if ((mask & (1u << (k - 1))) == 0) {
@@ -6547,7 +6675,8 @@ static UIColor *TEContrastColorForOverlay(UIColor *color) {
         }
     }
     CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    return (lum > 0.55) ? [UIColor blackColor] : [UIColor whiteColor];
+    // v2.7.74: 白色状态栏（浅色图标）电池内数字用浅灰；深色状态栏保持白字
+    return (lum > 0.55) ? [UIColor colorWithWhite:0.78 alpha:1.0] : [UIColor whiteColor];
 }
 
 static BOOL TEViewIsOurOverlayTree(UIView *v) {
