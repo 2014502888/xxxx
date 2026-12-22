@@ -5675,14 +5675,14 @@ static UIColor *gTESysIconBarTintColor = nil;
 static CGFloat gTESysIconBarRenderedScale = 100.0;
 static CGPoint gTESysIconBarRenderedOffset = {0.0, 0.0};
 
-// v2.7.76 图标顺序：定位 → VPN → 锁定（固定第3）→ 静音 → 蓝牙 → 闹钟 → 专注 → 耳机（缺省不占位）
+// v2.8.2 图标顺序：定位 → VPN → 闹钟 → 锁定（固定第4）→ 静音 → 蓝牙 → 专注 → 耳机（缺省不占位）
 static const TESysIconKind kTESysIconOrder[] = {
     TESysIconKindLocation,
     TESysIconKindVPN,
+    TESysIconKindAlarm,
     TESysIconKindRotationLock,
     TESysIconKindMute,
     TESysIconKindBluetooth,
-    TESysIconKindAlarm,
     TESysIconKindQuietMode,
     TESysIconKindHeadphones
 };
@@ -6081,7 +6081,7 @@ static void TESysIconRenderBar(UIColor *color) {
     CGFloat widths[9] = {0};
     int visibleCount = 0;
 
-    // v2.8.0: 固定 8 槽布局：1定位 2VPN 3锁定(写死固定) 4静音 5蓝牙 6闹钟 7专注 8耳机。
+    // v2.8.2: 固定 8 槽布局：1定位 2VPN 3闹钟 4锁定(写死固定) 5静音 6蓝牙 7专注 8耳机。
     // 槽宽按全部 8 个图标计算，所以锁定槽的屏幕位置不随任何开关变化。
     for (int oi = 0; oi < (int)kTESysIconOrderCount; oi++) {
         int k = (int)kTESysIconOrder[oi];
@@ -6138,25 +6138,24 @@ static void TESysIconRenderBar(UIColor *color) {
         if ((mask & (1u << (k - 1))) != 0) show[k] = YES;
     }
 
-    int lockKind = (int)kTESysIconOrder[2]; // RotationLock 固定第 3 槽
+    int lockSlot = 3;
+    int lockKind = (int)kTESysIconOrder[lockSlot]; // RotationLock 固定第 4 槽
     CGFloat lockX = slotX[lockKind];
     if (show[lockKind]) absX[lockKind] = lockX;
 
-    // 锁定左边两位（定位、VPN）：开启的图标紧贴锁定向左排，不把空位留在图标与锁定之间
-    int pre0 = (int)kTESysIconOrder[0];
-    int pre1 = (int)kTESysIconOrder[1];
-    if (show[pre0] && show[pre1]) {
-        absX[pre0] = slotX[pre0];
-        absX[pre1] = slotX[pre1];
-    } else if (show[pre0]) {
-        absX[pre0] = lockX - gap - widths[pre0];
-    } else if (show[pre1]) {
-        absX[pre1] = lockX - gap - widths[pre1];
+    // 锁定左边三位（定位、VPN、闹钟）：开启的图标紧贴锁定向左排，缺省不占位、不把空位留在图标与锁定之间
+    CGFloat preCursor = lockX - gap;
+    for (int oi = lockSlot - 1; oi >= 0; oi--) {
+        int k = (int)kTESysIconOrder[oi];
+        if (!show[k]) continue;
+        preCursor -= widths[k];
+        absX[k] = preCursor;
+        preCursor -= gap;
     }
 
-    // 锁定右边（静音→蓝牙→闹钟→专注→耳机）：从锁定右侧开始紧排，缺省不占位
+    // 锁定右边四位（静音→蓝牙→专注→耳机）：从锁定右侧开始紧排，缺省不占位
     CGFloat postCursor = lockX + widths[lockKind] + gap;
-    for (int oi = 3; oi < (int)kTESysIconOrderCount; oi++) {
+    for (int oi = lockSlot + 1; oi < (int)kTESysIconOrderCount; oi++) {
         int k = (int)kTESysIconOrder[oi];
         if (!show[k]) continue;
         absX[k] = postCursor;
