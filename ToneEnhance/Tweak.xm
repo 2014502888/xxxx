@@ -4514,6 +4514,7 @@ static UIView *gTEOverlayContentView = nil;
 static UIView *gTEOverlayHostView = nil; // 当前挂载的原生状态栏前景视图（不持有）
 static UIView *gTEGraceWrapView = nil; // 过渡期挂到 SBAppSwitcherPageView 顶部的包装视图
 static UIImageView *gTECoverMirrorView = nil;
+static UIImageView *gTEStatusWinMirrorView = nil; // UIStatusBarWindow 顶层状态栏的预挂镜像（通知中心完全展开过渡用）
 static void TECreateOverlayContentIfNeeded(void);
 static void TEEnsureOverlayContentAndHost(void);
 static UILabel *gTENetOverlayLabel = nil;
@@ -6430,6 +6431,12 @@ static UIView *TEFindStatusBarHostView(void) {
             if (!switcherWin) switcherWin = w;
         }
     }
+    // v2.8.1: 通知中心展开期间（非锁屏），如果主内容当前挂在 App 自己的状态栏宿主上就保持不动，
+    // 完全展开后由 UIStatusBarWindow 上的预挂镜像接管显示；收起时 App 状态栏里主内容早已就位，不再搬来搬去闪一下。
+    if (TEOverlayCoverSheetPresented() && !TEIsLocked() && gTEOverlayHostView && gTEOverlayHostView.window) {
+        NSString *hwc = NSStringFromClass([gTEOverlayHostView.window class]) ?: @"";
+        if ([hwc rangeOfString:@"SwitcherWindow"].location != NSNotFound) return gTEOverlayHostView;
+    }
     if (statusWin && TEControlCenterPresented() && !({ NSInteger ccs = 0; switcherWin ? (TEFindVisibleStatusBarModernDeep(switcherWin, switcherWin, &ccs) != nil) : NO; })) {
         UIView *ccM = TEFindModernInWindow(statusWin);
         if (ccM) return TEOverlayHostFromStatusBarModern(ccM);
@@ -6733,10 +6740,19 @@ static UIColor *TEContrastColorForOverlay(UIColor *color) {
 
 static BOOL TEViewIsOurOverlayTree(UIView *v) {
     if (!v) return YES;
-    if (v == gTEOverlayContentView || v == gTECoverMirrorView) return YES;
+    if (v == gTEOverlayContentView || v == gTECoverMirrorView || v == gTEStatusWinMirrorView) return YES;
     if (gTEOverlayContentView && [v isDescendantOfView:gTEOverlayContentView]) return YES;
-    if (gTECoverMirrorView && v == gTECoverMirrorView) return YES;
     return NO;
+}
+
+// v2.8.1: 判断电池位置是否真的是状态栏右上角那个原生电池，拒绝切换状态栏/页面缩放时缓存到的错误 _UIBatteryView
+static BOOL TEBatteryOverlayRectLooksValid(CGRect r) {
+    if (r.size.width < 10.0 || r.size.width > 60.0) return NO;
+    if (r.size.height < 6.0 || r.size.height > 32.0) return NO;
+    CGFloat sw = TEOverlayScreenSize().width;
+    if (r.origin.x < sw - 110.0 || r.origin.x > sw - 5.0) return NO;
+    if (r.origin.y < -2.0 || r.origin.y > 60.0) return NO;
+    return YES;
 }
 
 static UIView *TEFindNativeBatteryItemView(void) {
@@ -6746,7 +6762,8 @@ static UIView *TEFindNativeBatteryItemView(void) {
 
     if (gTEBatteryNativeItemView && gTEBatteryNativeItemView.window == hostWin &&
         TEViewVisibleForStatusBar(gTEBatteryNativeItemView)) {
-        return gTEBatteryNativeItemView;
+        CGRect cachedR = [gTEBatteryNativeItemView convertRect:gTEBatteryNativeItemView.bounds toView:gTEOverlayContentView];
+        if (TEBatteryOverlayRectLooksValid(cachedR)) return gTEBatteryNativeItemView;
     }
 
     NSMutableArray *windows = [NSMutableArray array];
@@ -6819,6 +6836,10 @@ static UIView *TEFindNativeBatteryItemView(void) {
 
     UIView *best = bestStrong ?: bestBattery ?: bestGeom;
     (void)bestGeomWin;
+    if (best && gTEOverlayContentView) {
+        CGRect bestR = [best convertRect:best.bounds toView:gTEOverlayContentView];
+        if (!TEBatteryOverlayRectLooksValid(bestR)) best = nil;
+    }
     if (!best && gTEBatteryNativeItemView) {
         [gTEBatteryNativeItemView release];
         gTEBatteryNativeItemView = nil;
@@ -6887,7 +6908,7 @@ static void TERenderBatteryPercentOverlay(UIColor *statusColor) {
     BOOL hasRect = NO;
     if (item) {
         r = [item convertRect:item.bounds toView:gTEOverlayContentView];
-        if (r.size.width >= 10.0 && r.size.height >= 6.0) {
+        if (TEBatteryOverlayRectLooksValid(r)) {
             hasRect = YES;
             sLastValidBatteryRect = r;
             sHasLastValidBatteryRect = YES;
@@ -6896,7 +6917,8 @@ static void TERenderBatteryPercentOverlay(UIColor *statusColor) {
     }
     if (!hasRect && sHasLastValidBatteryRect) {
         CGSize curSize = gTEOverlayContentView.bounds.size;
-        if (curSize.width > 1.0 && fabs(curSize.width - sLastValidContentSize.width) < 2.0) {
+        if (curSize.width > 1.0 && fabs(curSize.width - sLastValidContentSize.width) < 2.0 &&
+            TEBatteryOverlayRectLooksValid(sLastValidBatteryRect)) {
             r = sLastValidBatteryRect;
             hasRect = YES;
         }
@@ -7461,6 +7483,10 @@ static void TERefreshCoverMirror(void) {
             [gTECoverMirrorView removeFromSuperview];
             gTECoverMirrorView = nil;
         }
+        if (gTEStatusWinMirrorView) {
+            [gTEStatusWinMirrorView removeFromSuperview];
+            gTEStatusWinMirrorView = nil;
+        }
         return;
     }
     // v2.7.79: 通知中心完全展开后开始收起时，App 自己的状态栏已经恢复；
@@ -7470,6 +7496,7 @@ static void TERefreshCoverMirror(void) {
         sCoverMirrorWasFullyOpen = YES;
     } else if (sCoverMirrorWasFullyOpen) {
         if (gTECoverMirrorView) gTECoverMirrorView.hidden = YES;
+        if (gTEStatusWinMirrorView) gTEStatusWinMirrorView.hidden = YES;
         return;
     }
     UIView *modern = TEFindModernInWindow(coverWin);
@@ -7490,6 +7517,39 @@ static void TERefreshCoverMirror(void) {
     }
     if (host.subviews.lastObject != gTECoverMirrorView) [host bringSubviewToFront:gTECoverMirrorView];
     gTECoverMirrorView.hidden = NO;
+
+    // v2.8.1: 在 UIStatusBarWindow 的状态栏上也预挂一份镜像。
+    // 通知中心完全展开时系统切到这套顶层状态栏；镜像已经在上面，不会出现主内容还没搬过来的一帧空档。
+    UIWindow *sbStatusWin = nil;
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        if (!w) continue;
+        NSString *wc = NSStringFromClass([w class]) ?: @"";
+        if ([wc rangeOfString:@"StatusBarWindow"].location != NSNotFound) { sbStatusWin = w; break; }
+    }
+    UIView *topHost = nil;
+    if (sbStatusWin) {
+        UIView *topModern = TEFindModernInWindow(sbStatusWin);
+        if (topModern) topHost = TEOverlayHostFromStatusBarModern(topModern) ?: topModern;
+    }
+    BOOL mainOnTopHost = (topHost && gTEOverlayContentView && [gTEOverlayContentView isDescendantOfView:topHost]);
+    if (topHost && !mainOnTopHost) {
+        if (!gTEStatusWinMirrorView) {
+            gTEStatusWinMirrorView = [[UIImageView alloc] initWithFrame:CGRectZero];
+            gTEStatusWinMirrorView.backgroundColor = [UIColor clearColor];
+            gTEStatusWinMirrorView.userInteractionEnabled = NO;
+            gTEStatusWinMirrorView.contentMode = UIViewContentModeScaleToFill;
+        }
+        if (gTEStatusWinMirrorView.superview != topHost) {
+            [gTEStatusWinMirrorView removeFromSuperview];
+            gTEStatusWinMirrorView.frame = CGRectMake(0.0, 0.0, topHost.bounds.size.width, topHost.bounds.size.height);
+            gTEStatusWinMirrorView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [topHost addSubview:gTEStatusWinMirrorView];
+        }
+        if (topHost.subviews.lastObject != gTEStatusWinMirrorView) [topHost bringSubviewToFront:gTEStatusWinMirrorView];
+        gTEStatusWinMirrorView.hidden = NO;
+    } else if (gTEStatusWinMirrorView) {
+        gTEStatusWinMirrorView.hidden = YES;
+    }
 
     UIColor *mColor = nil, *mShadow = nil;
     CGSize mOff = CGSizeZero;
@@ -7529,9 +7589,12 @@ static void TERefreshCoverMirror(void) {
             }];
             cv.hidden = wasHidden;
             gTECoverMirrorView.image = img;
+            if (gTEStatusWinMirrorView) gTEStatusWinMirrorView.image = img;
             for (UILabel *ml in @[gTENetOverlayLabel ?: (id)[NSNull null], gTEBatteryOverlayLabel ?: (id)[NSNull null], gTEChargeOverlayLabel ?: (id)[NSNull null], gTETimeBigLabel ?: (id)[NSNull null], gTETimeWeekLabel ?: (id)[NSNull null], gTETimeDateLabel ?: (id)[NSNull null], gTETimeLunarLabel ?: (id)[NSNull null]]) { if ([ml isKindOfClass:[UILabel class]]) TEApplyOverlayLabelStyle((UILabel *)ml, mColor, mShadow, mOff); }
             if (gTEBatteryPercentLabel) TEApplyOverlayLabelStyle(gTEBatteryPercentLabel, TEContrastColorForOverlay(mColor), nil, CGSizeZero);
         }
+    } else if (gTEStatusWinMirrorView) {
+        gTEStatusWinMirrorView.image = gTECoverMirrorView.image;
     }
 }
 static void TECheckStatusBarChange(void) {
