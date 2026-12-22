@@ -1153,11 +1153,16 @@ static void TEPrefsSetPreferenceValueHook(id self, SEL _cmd, id value, id specif
     notify_post("com.chinapost.toneenhance.prefsChanged");
 }
 
+static void TEPrefsEnsurePageControllers(void);
+
 static void TEPrefsAddRespringButtonIfNeeded(id controller) {
     if (!controller || ![controller isKindOfClass:[UIViewController class]]) return;
 
     // 只给“系统增强”这个 PSListController 页面加按钮，避免影响设置里的其他页面。
     UIViewController *vc = (UIViewController *)controller;
+    NSString *ctrlClsName = NSStringFromClass([controller class]) ?: @"";
+    if ([ctrlClsName hasPrefix:@"TEPrefs"]) return;
+    TEPrefsEnsurePageControllers();
     NSString *title = [vc title];
     BOOL titleMatches = [title isKindOfClass:[NSString class]] && [title isEqualToString:@"系统增强"];
     BOOL defaultsMatches = NO;
@@ -1215,6 +1220,8 @@ static void TERespingTappedAction(id self, SEL _cmd) {
     notify_post(kTERespingNotificationName);
 }
 
+static void TEPrefsEnsurePageControllers(void);
+
 static void TEInstallPreferencesHooks(void) {
     Class psListCls = objc_getClass("PSListController");
     if (psListCls) {
@@ -1232,6 +1239,7 @@ static void TEInstallPreferencesHooks(void) {
     // 改为在 Preferences 进程内监听 UITableView layoutSubviews，安全地给可见 cell 挂载内嵌控件。
     TEHookClassSelector("UITableView", "layoutSubviews", (IMP)TEPrefsTableLayoutHook);
     if (psListCls) TEInstallOverlayPrefActions(psListCls);
+    TEPrefsEnsurePageControllers();
 }
 
 #pragma mark - 新增功能：照片 App 永久删除
@@ -3997,6 +4005,227 @@ static id TEPrefsSpecifierPropertyValue(id spec, NSString *key) {
     return ((id (*)(id, SEL, id))objc_msgSend)(spec, propSel, key);
 }
 
+#pragma mark - 设置页二级分类控制器（v2.8.7）
+
+static id TEPrefsCreateSpecifier(NSString *label, id target, SEL setSel, SEL getSel, Class detail, NSInteger cellType) {
+    Class specCls = objc_getClass("PSSpecifier");
+    if (!specCls) return nil;
+    SEL createSel = NSSelectorFromString(@"preferenceSpecifierNamed:target:set:get:detail:cell:edit:");
+    if (![(id)specCls respondsToSelector:createSel]) return nil;
+    return ((id (*)(id, SEL, id, id, SEL, SEL, Class, long long, Class))objc_msgSend)(
+        (id)specCls, createSel, label ?: @"", target, setSel, getSel, detail, (long long)cellType, Nil);
+}
+
+static void TEPrefsAddGroup(NSMutableArray *arr, NSString *header, NSString *footer) {
+    if (!arr) return;
+    id spec = TEPrefsCreateSpecifier(header ?: @"", nil, (SEL)0, (SEL)0, Nil, 0);
+    if (!spec) return;
+    if (header.length > 0) TEPrefsSetSpecifierProperty(spec, header, @"label");
+    if (footer.length > 0) TEPrefsSetSpecifierProperty(spec, footer, @"footerText");
+    [arr addObject:spec];
+}
+
+static void TEPrefsAddSwitch(NSMutableArray *arr, NSString *label, NSString *key, BOOL def, id target) {
+    if (!arr || key.length == 0) return;
+    id spec = TEPrefsCreateSpecifier(label, target,
+                                     sel_registerName("setPreferenceValue:specifier:"),
+                                     sel_registerName("readPreferenceValue:"),
+                                     Nil, 6);
+    if (!spec) return;
+    TEPrefsSetSpecifierProperty(spec, label, @"label");
+    TEPrefsSetSpecifierProperty(spec, key, @"key");
+    TEPrefsSetSpecifierProperty(spec, kTEPrefsDomain, @"defaults");
+    TEPrefsSetSpecifierProperty(spec, @(def), @"default");
+    [arr addObject:spec];
+}
+
+static void TEPrefsAddActionButton(NSMutableArray *arr, NSString *label, NSString *actionName, id target) {
+    if (!arr || actionName.length == 0) return;
+    id spec = TEPrefsCreateSpecifier(label, target, (SEL)0, (SEL)0, Nil, 13);
+    if (!spec) return;
+    TEPrefsSetSpecifierProperty(spec, label, @"label");
+    TEPrefsSetSpecifierProperty(spec, actionName, @"action");
+    SEL sel = sel_registerName([actionName UTF8String]);
+    Class specCls = objc_getClass("PSSpecifier");
+    Ivar actionIvar = specCls ? class_getInstanceVariable(specCls, "action") : NULL;
+    if (actionIvar) {
+        *(SEL *)((char *)(__bridge void *)spec + ivar_getOffset(actionIvar)) = sel;
+    }
+    [arr addObject:spec];
+}
+
+static void TEPrefsAddInlineCell(NSMutableArray *arr, NSString *key, CGFloat height) {
+    if (!arr || key.length == 0) return;
+    id spec = TEPrefsCreateSpecifier(@"", nil, (SEL)0, (SEL)0, Nil, 4);
+    if (!spec) return;
+    TEPrefsSetSpecifierProperty(spec, @"", @"label");
+    TEPrefsSetSpecifierProperty(spec, key, @"key");
+    TEPrefsSetSpecifierProperty(spec, @(height), @"height");
+    [arr addObject:spec];
+}
+
+static void TEPrefsAddLink(NSMutableArray *arr, NSString *label, NSString *controllerClassName) {
+    if (!arr) return;
+    Class detail = controllerClassName.length ? NSClassFromString(controllerClassName) : Nil;
+    if (!detail) return;
+    id spec = TEPrefsCreateSpecifier(label, nil, (SEL)0, (SEL)0, detail, 1);
+    if (!spec) return;
+    TEPrefsSetSpecifierProperty(spec, label, @"label");
+    [arr addObject:spec];
+}
+
+static NSArray *TEPrefsBuildSystemPageSpecs(id target) {
+    NSMutableArray *arr = [NSMutableArray array];
+    TEPrefsAddGroup(arr, @"", nil);
+    TEPrefsAddSwitch(arr, @"截图静音 / 无预览 / 震动", @"shotEnhance", YES, target);
+    TEPrefsAddActionButton(arr, @"震动强度：3 次叠加", @"te_shotVibPick", target);
+    TEPrefsAddSwitch(arr, @"桌面双击空白处锁屏", @"doubleTapLockHome", YES, target);
+    TEPrefsAddSwitch(arr, @"锁屏 / 通知中心双击生效", @"doubleTapLockScreen", YES, target);
+    TEPrefsAddSwitch(arr, @"点击翻页点区域锁屏", @"pageDotTapLock", YES, target);
+    TEPrefsAddSwitch(arr, @"电话 App 隐藏个人收藏", @"hidePhoneFavorites", YES, target);
+    TEPrefsAddSwitch(arr, @"电话 App 隐藏语音信箱", @"hidePhoneVoicemail", YES, target);
+    TEPrefsAddSwitch(arr, @"通知栏隐藏“没有更早的通知”", @"hideNoOlderNotifications", YES, target);
+    TEPrefsAddSwitch(arr, @"设置页APP折叠为 “应用设置”", @"hideSettingsAppList", YES, target);
+    TEPrefsAddSwitch(arr, @"设置页隐藏列表分割线", @"hideSettingsSeparators", YES, target);
+    TEPrefsAddSwitch(arr, @"照片 App 永久删除", @"photoPermanentDelete", YES, target);
+    TEPrefsAddSwitch(arr, @"控制中心关闭 Wi‑Fi / 蓝牙", @"ccRealToggleWiFiBT", YES, target);
+    TEPrefsAddSwitch(arr, @"禁用桌面今日视图（负一屏）", @"disableTodayView", YES, target);
+    TEPrefsAddSwitch(arr, @"禁用桌面下拉搜索", @"disablePullToSearch", YES, target);
+    TEPrefsAddSwitch(arr, @"禁用桌面资源库", @"disableAppLibrary", YES, target);
+    TEPrefsAddSwitch(arr, @"桌面 Dock 背景透明", @"transparentDock", YES, target);
+    TEPrefsAddSwitch(arr, @"隐藏图标橙色内测点 / 蓝色更新点", @"hideIconUpdateDots", YES, target);
+    TEPrefsAddSwitch(arr, @"开启16系统电量显示", @"batteryPercent16Enabled", YES, target);
+    TEPrefsAddSwitch(arr, @"隐藏运营商名称", @"hideCarrierNameEnabled", YES, target);
+    TEPrefsAddSwitch(arr, @"隐藏底部横条（Home 指示条）", @"hideHomeBar", YES, target);
+    TEPrefsAddSwitch(arr, @"隐藏通知栏右上角小横条", @"hideNotificationTopGrabber", YES, target);
+    TEPrefsAddSwitch(arr, @"文件夹背景透明化", @"transparentFolderBackground", YES, target);
+    TEPrefsAddSwitch(arr, @"文件夹内启动 App 自动关闭文件夹", @"autoCloseFolderAfterLaunch", YES, target);
+    TEPrefsAddSwitch(arr, @"禁用锁屏左滑相机", @"disableLockScreenCamera", YES, target);
+    TEPrefsAddSwitch(arr, @"隐藏“返回前一个 App”导航", @"hideBackNavigation", YES, target);
+    TEPrefsAddSwitch(arr, @"隐藏状态栏相机 / 麦克风提示点", @"hidePrivacyIndicator", YES, target);
+    TEPrefsAddSwitch(arr, @"控制中心隐藏最近相机/麦克风", @"hideCCSensorRecord", YES, target);
+    return arr;
+}
+
+static NSArray *TEPrefsBuildStatusRootPageSpecs(void) {
+    NSMutableArray *arr = [NSMutableArray array];
+    TEPrefsAddGroup(arr, @"", nil);
+    TEPrefsAddLink(arr, @"时间与网速", @"TEPrefsTimeNetController");
+    TEPrefsAddLink(arr, @"状态栏电池", @"TEPrefsBatteryPageController");
+    TEPrefsAddLink(arr, @"状态栏图标", @"TEPrefsIconsPageController");
+    return arr;
+}
+
+static NSArray *TEPrefsBuildTimeNetPageSpecs(id target) {
+    NSMutableArray *arr = [NSMutableArray array];
+    TEPrefsAddGroup(arr, @"自定义时间", nil);
+    TEPrefsAddSwitch(arr, @"显示自定义时间", @"timeOverlayEnabled", YES, target);
+    TEPrefsAddSwitch(arr, @"锁屏与通知中心显示", @"timeOverlayShowOnLockScreen", NO, target);
+    TEPrefsAddInlineCell(arr, @"te_timeStyleInline", 132.0);
+    TEPrefsAddGroup(arr, @"状态栏网速", nil);
+    TEPrefsAddSwitch(arr, @"状态栏显示网速", @"netSpeedEnabled", YES, target);
+    TEPrefsAddSwitch(arr, @"锁屏与通知中心显示", @"netSpeedShowOnLockScreen", YES, target);
+    TEPrefsAddActionButton(arr, @"网速显示方式：上下两行显示", @"te_netLayoutPick", target);
+    TEPrefsAddSwitch(arr, @"对调上行/下载顺序", @"netSpeedSwap", NO, target);
+    TEPrefsAddInlineCell(arr, @"te_netStyleInline", 132.0);
+    TEPrefsAddInlineCell(arr, @"te_netPrefixInline", 48.0);
+    return arr;
+}
+
+static NSArray *TEPrefsBuildBatteryPageSpecs(id target) {
+    NSMutableArray *arr = [NSMutableArray array];
+    TEPrefsAddGroup(arr, @"电池温度与实时电流", nil);
+    TEPrefsAddSwitch(arr, @"显示电池温度与实时电流", @"batteryInfoEnabled", YES, target);
+    TEPrefsAddSwitch(arr, @"锁屏与通知中心显示", @"batteryInfoShowOnLockScreen", YES, target);
+    TEPrefsAddActionButton(arr, @"温度电流显示方式：上下两行显示", @"te_battLayoutPick", target);
+    TEPrefsAddSwitch(arr, @"对调温度/电流顺序", @"batteryInfoSwap", NO, target);
+    TEPrefsAddInlineCell(arr, @"te_battStyleInline", 132.0);
+    TEPrefsAddInlineCell(arr, @"te_battPrefixInline", 48.0);
+    TEPrefsAddGroup(arr, @"充电瓦数", nil);
+    TEPrefsAddSwitch(arr, @"充电时显示充电瓦数", @"chargePowerEnabled", YES, target);
+    TEPrefsAddSwitch(arr, @"锁屏与通知中心显示", @"chargePowerShowOnLockScreen", YES, target);
+    TEPrefsAddInlineCell(arr, @"te_chargeStyleInline", 132.0);
+    TEPrefsAddInlineCell(arr, @"te_chargePrefixInline", 48.0);
+    return arr;
+}
+
+static NSArray *TEPrefsBuildIconsPageSpecs(id target) {
+    NSMutableArray *arr = [NSMutableArray array];
+    TEPrefsAddGroup(arr, @"", nil);
+    TEPrefsAddSwitch(arr, @"显示定位图标", @"sysIconLocation", YES, target);
+    TEPrefsAddSwitch(arr, @"显示蓝牙图标", @"sysIconBluetooth", YES, target);
+    TEPrefsAddSwitch(arr, @"显示VPN图标", @"sysIconVPN", YES, target);
+    TEPrefsAddSwitch(arr, @"显示锁定图标", @"sysIconRotationLock", YES, target);
+    TEPrefsAddSwitch(arr, @"显示专注图标", @"sysIconQuietMode", YES, target);
+    TEPrefsAddSwitch(arr, @"显示闹钟图标", @"sysIconAlarm", YES, target);
+    TEPrefsAddSwitch(arr, @"显示耳机图标", @"sysIconHeadphones", YES, target);
+    TEPrefsAddSwitch(arr, @"显示静音图标", @"sysIconMute", YES, target);
+    TEPrefsAddInlineCell(arr, @"te_iconStyleInline", 132.0);
+    return arr;
+}
+
+static id TEPrefsPageSpecifiersHook(id self, SEL _cmd) {
+    (void)_cmd;
+    Class psListCls = objc_getClass("PSListController");
+    Ivar specsIvar = psListCls ? class_getInstanceVariable(psListCls, "_specifiers") : NULL;
+    if (specsIvar) {
+        id old = object_getIvar(self, specsIvar);
+        if ([old isKindOfClass:[NSArray class]] && [(NSArray *)old count] > 0) return old;
+    }
+    NSString *clsName = NSStringFromClass([self class]) ?: @"";
+    NSString *title = nil;
+    NSArray *specs = nil;
+    if ([clsName isEqualToString:@"TEPrefsSystemPageController"]) {
+        title = @"系统功能";
+        specs = TEPrefsBuildSystemPageSpecs(self);
+    } else if ([clsName isEqualToString:@"TEPrefsStatusRootController"]) {
+        title = @"状态栏功能";
+        specs = TEPrefsBuildStatusRootPageSpecs();
+    } else if ([clsName isEqualToString:@"TEPrefsTimeNetController"]) {
+        title = @"时间与网速";
+        specs = TEPrefsBuildTimeNetPageSpecs(self);
+    } else if ([clsName isEqualToString:@"TEPrefsBatteryPageController"]) {
+        title = @"状态栏电池";
+        specs = TEPrefsBuildBatteryPageSpecs(self);
+    } else if ([clsName isEqualToString:@"TEPrefsIconsPageController"]) {
+        title = @"状态栏图标";
+        specs = TEPrefsBuildIconsPageSpecs(self);
+    }
+    if (!specs) specs = [NSArray array];
+    if (title) {
+        ((void (*)(id, SEL, id))objc_msgSend)(self, sel_registerName("setTitle:"), title);
+    }
+    if (specsIvar) {
+        id old = object_getIvar(self, specsIvar);
+        [specs retain];
+        object_setIvar(self, specsIvar, specs);
+        [old release];
+    }
+    return specs;
+}
+
+static Class TEPrefsRegisterPageClass(const char *name) {
+    Class superCls = objc_getClass("PSListController");
+    if (!superCls) return Nil;
+    Class cls = objc_getClass(name);
+    if (cls) return cls;
+    cls = objc_allocateClassPair(superCls, name, 0);
+    if (!cls) return Nil;
+    SEL specsSel = NSSelectorFromString(@"specifiers");
+    Method specsMethod = class_getInstanceMethod(superCls, specsSel);
+    class_addMethod(cls, specsSel, (IMP)TEPrefsPageSpecifiersHook,
+                    specsMethod ? method_getTypeEncoding(specsMethod) : "@@:");
+    objc_registerClassPair(cls);
+    return cls;
+}
+
+static void TEPrefsEnsurePageControllers(void) {
+    TEPrefsRegisterPageClass("TEPrefsSystemPageController");
+    TEPrefsRegisterPageClass("TEPrefsStatusRootController");
+    TEPrefsRegisterPageClass("TEPrefsTimeNetController");
+    TEPrefsRegisterPageClass("TEPrefsBatteryPageController");
+    TEPrefsRegisterPageClass("TEPrefsIconsPageController");
+}
 static id TEPrefsCellSpecifier(id cell) {
     if (!cell) return nil;
     SEL specSel = NSSelectorFromString(@"specifier");
