@@ -5556,7 +5556,6 @@ static void TESysIconSetItemEnabledLongHook(id self, SEL _cmd, NSInteger item, B
 static void TEInstallSystemIconHooks(void) {
     Class cls = objc_getClass("SBStatusBarStateAggregator");
     TEIconDiag(@"install cls=%@", cls ? @"YES" : @"nil");
-    TEIconDiag(@"imgs loc=%d bt=%d vpn=%d rot=%d quiet=%d alarm=%d hp=%d", TESysIconHasImage(TESysIconKindLocation), TESysIconHasImage(TESysIconKindBluetooth), TESysIconHasImage(TESysIconKindVPN), TESysIconHasImage(TESysIconKindRotationLock), TESysIconHasImage(TESysIconKindQuietMode), TESysIconHasImage(TESysIconKindAlarm), TESysIconHasImage(TESysIconKindHeadphones));
     if (!cls) return;
 
     TEHookClassSelector("SBStatusBarStateAggregator", "_updateLocationItem", (IMP)TESysIconUpdateLocationHook);
