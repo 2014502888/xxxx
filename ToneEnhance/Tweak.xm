@@ -5362,6 +5362,23 @@ static UIImageView *gTESysIconBarImageViews[8] = {0};
 static uint32_t gTESysIconBarRenderedMask = 0xFFFFFFFFu;
 static UIColor *gTESysIconBarTintColor = nil;
 
+static void TEIconDiag(NSString *fmt, ...) {
+    static int sDiagN = 0;
+    if (sDiagN > 150) return;
+    sDiagN++;
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    NSString *line = [NSString stringWithFormat:@"%f %@\n", CFAbsoluteTimeGetCurrent(), msg];
+    NSArray *paths = @[@"/tmp/te_icon_diag.log", @"/var/mobile/Library/Preferences/te_icon_diag.log", @"/private/var/mobile/Library/Preferences/te_icon_diag.log"];
+    for (NSString *pth in paths) {
+        FILE *f = fopen(pth.UTF8String, "a");
+        if (f) { fprintf(f, "%s", line.UTF8String); fclose(f); }
+    }
+    [msg release];
+}
+
 static NSString *TESysIconFileNameForKind(TESysIconKind kind) {
     switch (kind) {
         case TESysIconKindLocation: return @"Location.png";
@@ -5492,6 +5509,7 @@ static void TESysIconSetItemEnabledHook(id self, SEL _cmd, NSInteger item, BOOL 
         kind = TESysIconKindForItem(item);
     }
     if (kind != TESysIconKindNone) TESysIconRecordActive(kind, enabled);
+    if (kind != TESysIconKindNone) TEIconDiag(@"setitem kind=%d item=%ld en=%d img=%d mask=%u", (int)kind, (long)item, enabled ? 1 : 0, TESysIconHasImage(kind) ? 1 : 0, gTESysIconActiveMask);
     // 用电话助手内置主题图标自绘替代原生图标；只有主题图标缺失时才保留原生显示
     if (kind != TESysIconKindNone && TESysIconHasImage(kind)) enabled = NO;
     IMP orig = TEOriginalIMPFor(self, _cmd);
@@ -5514,6 +5532,7 @@ static void TESysIconSetItemEnabledLongHook(id self, SEL _cmd, NSInteger item, B
 
 static void TEInstallSystemIconHooks(void) {
     Class cls = objc_getClass("SBStatusBarStateAggregator");
+    TEIconDiag(@"install cls=%@", cls ? @"YES" : @"nil");
     if (!cls) return;
 
     TEHookClassSelector("SBStatusBarStateAggregator", "_updateLocationItem", (IMP)TESysIconUpdateLocationHook);
@@ -5524,8 +5543,9 @@ static void TEInstallSystemIconHooks(void) {
     TEHookClassSelector("SBStatusBarStateAggregator", "_updateRotationLockItem", (IMP)TESysIconUpdateRotationLockHook);
     TEHookClassSelector("SBStatusBarStateAggregator", "_updateQuietModeItem", (IMP)TESysIconUpdateQuietModeHook);
     TEHookClassSelector("SBStatusBarStateAggregator", "_updateAlarmItem", (IMP)TESysIconUpdateAlarmHook);
-    TEHookClassSelector("SBStatusBarStateAggregator", "_setItem:enabled:", (IMP)TESysIconSetItemEnabledHook);
-    TEHookClassSelector("SBStatusBarStateAggregator", "_setItem:enabled:inList:itemPostState:", (IMP)TESysIconSetItemEnabledLongHook);
+    BOOL h1 = TEHookClassSelector("SBStatusBarStateAggregator", "_setItem:enabled:", (IMP)TESysIconSetItemEnabledHook);
+    BOOL h2 = TEHookClassSelector("SBStatusBarStateAggregator", "_setItem:enabled:inList:itemPostState:", (IMP)TESysIconSetItemEnabledLongHook);
+    TEIconDiag(@"hooks alarm=%d loc=%d h1=%d h2=%d", class_getInstanceMethod(cls, NSSelectorFromString(@"_updateAlarmItem")) != NULL, class_getInstanceMethod(cls, NSSelectorFromString(@"_updateLocationItem")) != NULL, h1, h2);
 
     // v2.7.64: 不再主动调用 SBStatusBarStateAggregator 的 _update*Item（启动期调用会卡死 SpringBoard 主线程，
     // Watchdog 120s 超时）。原生图标在系统正常刷新时由 hook 拦截隐藏并记录启用状态，用户开关只影响自绘显示。
@@ -5597,6 +5617,7 @@ static void TESysIconRenderBar(UIColor *color) {
     CGSize screen = TEOverlayScreenSize();
     // 状态栏图标行内垂直居中（与原生 WiFi/电池/自定义时间同一行）
     CGFloat originY = 14.0;
+    TEIconDiag(@"render mask=%u count=%d totalW=%.1f color=%@", mask, count, totalW, color);
     // 靠原生右侧图标（WiFi/电池/信号）左边紧邻排列，避免重叠；找不到时回退到右侧固定留白
     CGFloat rightEdge = screen.width - 96.0;
     if (gTEOverlayHostView) {
@@ -5606,6 +5627,7 @@ static void TESysIconRenderBar(UIColor *color) {
     const CGFloat barH = iconH + 2.0;
     CGFloat originX = MAX(2.0, rightEdge - totalW);
     gTESysIconBarView.frame = CGRectMake(originX, originY, totalW, barH);
+    TEIconDiag(@"render frame=(%.1f,%.1f,%.1f,%.1f) rightEdge=%.1f host=%@", originX, originY, totalW, barH, rightEdge, gTEOverlayHostView ? NSStringFromClass([gTEOverlayHostView class]) : @"nil");
 
     CGFloat cursor = 0.0;
     for (int k = 1; k <= kTESysIconKindCount; k++) {
@@ -6177,6 +6199,7 @@ static void TERefreshOverlayVisibilityAndStyle(void) {
         }
     }
     BOOL sysAllowed = (sysVisibleMask != 0) && gTESysIconBarView != nil;
+    { static uint32_t sLastM = 0xDEADBEEF; if (sysVisibleMask != sLastM) { sLastM = sysVisibleMask; TEIconDiag(@"refresh sysMask=%u allowed=%d active=%u show=%u bar=%@", sysVisibleMask, sysAllowed ? 1 : 0, gTESysIconActiveMask, gTESysIconShowMask, gTESysIconBarView ? @"y" : @"n"); } }
 
     for (UILabel *label in @[gTENetOverlayLabel && gTENetOverlayLabel ? gTENetOverlayLabel : (UILabel *)[NSNull null],
                              gTEBatteryOverlayLabel && gTEBatteryOverlayLabel ? gTEBatteryOverlayLabel : (UILabel *)[NSNull null],
