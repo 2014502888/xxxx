@@ -6231,18 +6231,28 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
 
 static UIImageView *gTECoverMirrorView = nil;
 
-// v2.7.54: 通知中心自己那套状态栏（SBCoverSheetWindow 里的 UIStatusBar_Modern）单独创建一份同样的内容，
-// 随通知中心一起滑下来并常驻在通知中心里；桌面/App 那份独立不动，不再来回搬同一个视图，因此不会闪。
+// v2.7.55: 通知中心镜像只服务「下拉途中」（CoverSheet 可见但 UIStatusBarWindow 还没被提到最上层）：
+//  - 完全展开后顶层会自动换成 UIStatusBarWindow 那套（主视图一直在里面、不再隐藏），镜像停止刷新并移除；
+//  - 下拉途中只在「文字/显隐/颜色」真的变化时才重绘，不再 0.2 秒定时渲染，省电。
 static void TERefreshCoverMirror(void) {
     UIWindow *coverWin = nil;
+    UIWindow *statusWin = nil;
     for (UIWindow *w in TEAllWindowsIncludingScenes()) {
         if (!w) continue;
         NSString *wc = NSStringFromClass([w class]) ?: @"";
-        if ([wc rangeOfString:@"CoverSheet"].location != NSNotFound && !w.hidden && w.alpha > 0.01 && w.bounds.size.width > 20.0 && w.bounds.size.height > 20.0) { coverWin = w; break; }
+        if ([wc rangeOfString:@"CoverSheet"].location != NSNotFound) {
+            if (!coverWin && !w.hidden && w.alpha > 0.01 && w.bounds.size.width > 20.0 && w.bounds.size.height > 20.0) coverWin = w;
+        } else if ([wc rangeOfString:@"StatusBarWindow"].location != NSNotFound) {
+            if (!statusWin) statusWin = w;
+        }
     }
-    BOOL active = (coverWin != nil && !TEIsLocked() && gTEOverlayContentView != nil && gTEOverlayContentView.subviews.count > 0);
+    BOOL statusOnTop = (coverWin && statusWin && statusWin.windowLevel >= coverWin.windowLevel - 0.5);
+    BOOL active = (coverWin != nil && !statusOnTop && !TEIsLocked() && gTEOverlayContentView != nil && gTEOverlayContentView.subviews.count > 0);
     if (!active) {
-        if (gTECoverMirrorView) { [gTECoverMirrorView removeFromSuperview]; gTECoverMirrorView = nil; }
+        if (gTECoverMirrorView) {
+            [gTECoverMirrorView removeFromSuperview];
+            gTECoverMirrorView = nil;
+        }
         return;
     }
     UIView *modern = TEFindModernInWindow(coverWin);
@@ -6262,23 +6272,43 @@ static void TERefreshCoverMirror(void) {
         [host addSubview:gTECoverMirrorView];
     }
     if (host.subviews.lastObject != gTECoverMirrorView) [host bringSubviewToFront:gTECoverMirrorView];
-    static CFAbsoluteTime sLastMirrorRender = 0.0;
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    UIView *cv = gTEOverlayContentView;
-    if (cv.bounds.size.width > 1.0 && cv.bounds.size.height > 1.0 && (!gTECoverMirrorView.image || now - sLastMirrorRender > 0.2)) {
-        sLastMirrorRender = now;
-        BOOL wasHidden = cv.hidden;
-        cv.hidden = NO;
-        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
-        fmt.opaque = NO;
-        UIGraphicsImageRenderer *ren = [[UIGraphicsImageRenderer alloc] initWithSize:cv.bounds.size format:fmt];
-        UIImage *img = [ren imageWithActions:^(UIGraphicsImageRendererContext *rc) {
-            [cv.layer renderInContext:rc.CGContext];
-        }];
-        cv.hidden = wasHidden;
-        gTECoverMirrorView.image = img;
+    gTECoverMirrorView.hidden = NO;
+
+    UIColor *mColor = nil, *mShadow = nil;
+    CGSize mOff = CGSizeZero;
+    TEOverlayCurrentStyle(&mColor, &mShadow, &mOff);
+    NSString *key = [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%@|%@|%d%d%d%d|%@",
+                     gTENetOverlayLabel.text ?: @"",
+                     gTEBatteryOverlayLabel.text ?: @"",
+                     gTEChargeOverlayLabel.text ?: @"",
+                     gTETimeBigLabel.text ?: @"",
+                     gTETimeWeekLabel.text ?: @"",
+                     gTETimeDateLabel.text ?: @"",
+                     gTETimeLunarLabel.text ?: @"",
+                     gTENetOverlayLabel.hidden ? 1 : 0,
+                     gTEBatteryOverlayLabel.hidden ? 1 : 0,
+                     gTEChargeOverlayLabel.hidden ? 1 : 0,
+                     gTETimeOverlayContainer.hidden ? 1 : 0,
+                     mColor ? [mColor description] : @"nil"];
+    static NSString *sLastMirrorKey = nil;
+    BOOL needRender = (!gTECoverMirrorView.image || !sLastMirrorKey || ![key isEqualToString:sLastMirrorKey]);
+    if (needRender) {
+        [sLastMirrorKey release];
+        sLastMirrorKey = [key copy];
+        UIView *cv = gTEOverlayContentView;
+        if (cv.bounds.size.width > 1.0 && cv.bounds.size.height > 1.0) {
+            BOOL wasHidden = cv.hidden;
+            cv.hidden = NO;
+            UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+            fmt.opaque = NO;
+            UIGraphicsImageRenderer *ren = [[UIGraphicsImageRenderer alloc] initWithSize:cv.bounds.size format:fmt];
+            UIImage *img = [ren imageWithActions:^(UIGraphicsImageRendererContext *rc) {
+                [cv.layer renderInContext:rc.CGContext];
+            }];
+            cv.hidden = wasHidden;
+            gTECoverMirrorView.image = img;
+        }
     }
-    cv.hidden = YES; // 通知中心期间隐藏桌面/App 那份，只显示通知中心这份
 }
 
 static void TECheckStatusBarChange(void) {
