@@ -6078,20 +6078,18 @@ static void TESysIconRenderBar(UIColor *color) {
     const CGFloat gap = MAX(1.0, round(3.0 * scale));
     CGPoint iconOffset = TEIconOffsetPref();
     CGFloat widths[9] = {0};
-    CGFloat totalW = 0.0;
-    int count = 0;
+    int visibleCount = 0;
+
+    // v2.8.0: 固定 8 槽布局：1定位 2VPN 3锁定(写死固定) 4静音 5蓝牙 6闹钟 7专注 8耳机。
+    // 槽宽按全部 8 个图标计算，所以锁定槽的屏幕位置不随任何开关变化。
     for (int oi = 0; oi < (int)kTESysIconOrderCount; oi++) {
         int k = (int)kTESysIconOrder[oi];
-        if ((mask & (1u << (k - 1))) == 0) continue;
-        UIImage *img = TESysIconImageForKind((TESysIconKind)k);
-        if (!img) continue;
-        CGFloat w = MAX(6.0, round(iconH * img.size.width / MAX(1.0, img.size.height)));
-        widths[k] = w;
-        totalW += (count > 0 ? gap : 0.0) + w;
-        count++;
+        UIImage *slotImg = TESysIconImageForKind((TESysIconKind)k);
+        widths[k] = slotImg ? MAX(6.0, round(iconH * slotImg.size.width / MAX(1.0, slotImg.size.height))) : iconH;
+        if ((mask & (1u << (k - 1))) != 0 && TESysIconImageForKind((TESysIconKind)k)) visibleCount++;
     }
 
-    if (count == 0) {
+    if (visibleCount == 0) {
         for (int k = 1; k <= kTESysIconKindCount; k++) {
             if (gTESysIconBarImageViews[k]) gTESysIconBarImageViews[k].hidden = YES;
         }
@@ -6106,32 +6104,69 @@ static void TESysIconRenderBar(UIColor *color) {
         return;
     }
 
+    CGFloat totalSlotW = 0.0;
+    for (int oi = 0; oi < (int)kTESysIconOrderCount; oi++) {
+        int k = (int)kTESysIconOrder[oi];
+        totalSlotW += widths[k] + (oi > 0 ? gap : 0.0);
+    }
+
     CGSize screen = TEOverlayScreenSize();
     // 状态栏图标行内垂直居中（与原生 WiFi/电池/自定义时间同一行），缩放时保持中线不变
     const CGFloat centerY = 20.5;
-    // 靠原生右侧图标（WiFi/电池/信号）左边紧邻排列，避免重叠；找不到时回退到右侧固定留白
+    // 右侧对齐原生 WiFi/电池/信号左边；整行按 8 个槽位的固定宽度预留，锁定槽因此固定不动
     CGFloat rightEdge = screen.width - 96.0;
     if (gTEOverlayHostView) {
         CGFloat nativeMinX = TESysIconNativeRightItemsMinX(gTEOverlayContentView, screen.width);
         if (nativeMinX < rightEdge) rightEdge = nativeMinX - 4.0;
     }
     const CGFloat barH = iconH + 2.0;
-    CGFloat originX = MAX(2.0, rightEdge - totalW + iconOffset.x);
+    CGFloat rowX = MAX(2.0, rightEdge - totalSlotW + iconOffset.x);
     CGFloat originY = centerY - barH * 0.5 + iconOffset.y;
-    gTESysIconBarView.frame = CGRectMake(originX, originY, totalW, barH);
-    static CGFloat sLogScale = -1.0; static CGPoint sLogOff = {-999.0, -999.0};
-    if (scalePref != sLogScale || !CGPointEqualToPoint(iconOffset, sLogOff)) {
-        sLogScale = scalePref; sLogOff = iconOffset;
-        TEIconDiag3(@"icon bar scale=%.0f off=(%.0f,%.0f) iconH=%.1f rightEdge=%.1f origin=(%.1f,%.1f) totalW=%.1f",
-                    scalePref, iconOffset.x, iconOffset.y, iconH, rightEdge, originX, originY, totalW);
-    }
 
-    CGFloat cursor = 0.0;
+    CGFloat slotX[9] = {0};
+    CGFloat cursor = rowX;
     for (int oi = 0; oi < (int)kTESysIconOrderCount; oi++) {
         int k = (int)kTESysIconOrder[oi];
+        slotX[k] = cursor;
+        cursor += widths[k] + gap;
+    }
+
+    BOOL show[9] = {NO};
+    CGFloat absX[9] = {0};
+    for (int k = 1; k <= kTESysIconKindCount; k++) {
+        if ((mask & (1u << (k - 1))) != 0) show[k] = YES;
+    }
+
+    int lockKind = (int)kTESysIconOrder[2]; // RotationLock 固定第 3 槽
+    CGFloat lockX = slotX[lockKind];
+    if (show[lockKind]) absX[lockKind] = lockX;
+
+    // 锁定左边两位（定位、VPN）：开启的图标紧贴锁定向左排，不把空位留在图标与锁定之间
+    int pre0 = (int)kTESysIconOrder[0];
+    int pre1 = (int)kTESysIconOrder[1];
+    if (show[pre0] && show[pre1]) {
+        absX[pre0] = slotX[pre0];
+        absX[pre1] = slotX[pre1];
+    } else if (show[pre0]) {
+        absX[pre0] = lockX - gap - widths[pre0];
+    } else if (show[pre1]) {
+        absX[pre1] = lockX - gap - widths[pre1];
+    }
+
+    // 锁定右边（静音→蓝牙→闹钟→专注→耳机）：从锁定右侧开始紧排，缺省不占位
+    CGFloat postCursor = lockX + widths[lockKind] + gap;
+    for (int oi = 3; oi < (int)kTESysIconOrderCount; oi++) {
+        int k = (int)kTESysIconOrder[oi];
+        if (!show[k]) continue;
+        absX[k] = postCursor;
+        postCursor += widths[k] + gap;
+    }
+
+    gTESysIconBarView.frame = CGRectMake(rowX, originY, totalSlotW, barH);
+    for (int k = 1; k <= kTESysIconKindCount; k++) {
         UIImageView *iv = gTESysIconBarImageViews[k];
         if (!iv) continue;
-        if ((mask & (1u << (k - 1))) == 0) {
+        if (!show[k]) {
             iv.hidden = YES;
             continue;
         }
@@ -6142,9 +6177,8 @@ static void TESysIconRenderBar(UIColor *color) {
         }
         iv.image = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
         iv.tintColor = color ?: [UIColor whiteColor];
-        iv.frame = CGRectMake(cursor, 1.0, widths[k], iconH);
+        iv.frame = CGRectMake(absX[k] - rowX, 1.0, widths[k], iconH);
         iv.hidden = NO;
-        cursor += widths[k] + gap;
     }
     gTESysIconBarView.hidden = NO;
     gTESysIconBarRenderedMask = mask;
@@ -6432,9 +6466,47 @@ static UIView *TEFindStatusBarHostView(void) {
 
 static void TEAttachOverlayContentToStatusBarHost(void) {
     if (!gTEOverlayContentView) return;
-    ;
     UIView *host = TEFindStatusBarHostView();
+    static UIView *sPendingHost = nil;
+    static int sPendingHostTicks = 0;
     static UIView *sLastLoggedHost = nil;
+
+    UIView *curHost = gTEOverlayHostView;
+    BOOL curUsable = (curHost != nil && curHost.window != nil && !curHost.hidden && curHost.alpha > 0.01);
+
+    if (!host) {
+        // v2.8.0: 状态栏实例切换的过渡空窗先保留当前仍可用的宿主，避免内容一帧消失/重挂引起闪烁
+        if (curUsable) {
+            if (sPendingHost) { [sPendingHost release]; sPendingHost = nil; sPendingHostTicks = 0; }
+            return;
+        }
+        if (sPendingHost) { [sPendingHost release]; sPendingHost = nil; sPendingHostTicks = 0; }
+        if (gTEOverlayHostView && gTEOverlayHostView.window && TEControlCenterPresented()) return;
+        gTEOverlayHostView = nil;
+        return;
+    }
+
+    // v2.8.0: 宿主去抖——新宿主必须连续 2 次（约 100ms）都选中才真正搬迁；
+    // 旧宿主失效/内容还没挂上时立即切，避免通知中心反复滑动时状态栏实例抖动导致整组内容闪。
+    if (host != curHost) {
+        BOOL mustSwitchNow = (!curUsable || gTEOverlayContentView.superview != curHost);
+        if (!mustSwitchNow) {
+            if (sPendingHost == host) {
+                sPendingHostTicks++;
+            } else {
+                if (sPendingHost) [sPendingHost release];
+                sPendingHost = [host retain];
+                sPendingHostTicks = 1;
+            }
+            if (sPendingHostTicks < 2) return;
+        }
+        if (sPendingHost) { [sPendingHost release]; sPendingHost = nil; sPendingHostTicks = 0; }
+    } else if (sPendingHost) {
+        [sPendingHost release];
+        sPendingHost = nil;
+        sPendingHostTicks = 0;
+    }
+
     if (host != sLastLoggedHost) {
         sLastLoggedHost = host;
         if (host) {
@@ -6447,11 +6519,6 @@ static void TEAttachOverlayContentToStatusBarHost(void) {
         } else {
             TEDiagLog(@"HOST none");
         }
-    }
-    if (!host) {
-        if (gTEOverlayHostView && gTEOverlayHostView.window && TEControlCenterPresented()) return; // v2.7.50: 控制中心过渡空窗保留上一宿主（通知中心下拉时不保留，等完全展开再显示）
-        gTEOverlayHostView = nil;
-        return;
     }
     if (gTEOverlayContentView.superview != host) {
         [gTEOverlayContentView removeFromSuperview];
