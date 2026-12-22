@@ -5364,14 +5364,14 @@ static UIColor *gTESysIconBarTintColor = nil;
 
 static void TEIconDiag(NSString *fmt, ...) {
     static int sDiagN = 0;
-    if (sDiagN > 150) return;
+    if (sDiagN > 400) return;
     sDiagN++;
     va_list ap;
     va_start(ap, fmt);
     NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
     NSString *line = [NSString stringWithFormat:@"%f %@\n", CFAbsoluteTimeGetCurrent(), msg];
-    NSArray *paths = @[@"/tmp/te_icon_diag.log", @"/var/mobile/Library/Preferences/te_icon_diag.log", @"/private/var/mobile/Library/Preferences/te_icon_diag.log"];
+    NSArray *paths = @[@"/tmp/te_icon_diag.log", @"/var/mobile/Library/Preferences/te_icon_diag2.log", @"/private/var/mobile/Library/Preferences/te_icon_diag2.log"];
     for (NSString *pth in paths) {
         FILE *f = fopen(pth.UTF8String, "a");
         if (f) { fprintf(f, "%s", line.UTF8String); fclose(f); }
@@ -5532,7 +5532,7 @@ static void TESysIconSetItemEnabledHook(id self, SEL _cmd, NSInteger item, BOOL 
         kind = TESysIconKindForItem(item);
     }
     if (kind != TESysIconKindNone) TESysIconRecordActive(kind, enabled);
-    if (kind != TESysIconKindNone) TEIconDiag(@"setitem kind=%d item=%ld en=%d img=%d mask=%u", (int)kind, (long)item, enabled ? 1 : 0, TESysIconHasImage(kind) ? 1 : 0, gTESysIconActiveMask);
+    if (kind != TESysIconKindNone) TEIconDiag(@"SHORT self=%p kind=%d item=%ld en=%d img=%d ctx=%d mask=%u", self, (int)kind, (long)item, enabled ? 1 : 0, TESysIconHasImage(kind) ? 1 : 0, (int)gTESysIconCurrentKind, gTESysIconActiveMask);
     // 用电话助手内置主题图标自绘替代原生图标；只有主题图标缺失时才保留原生显示
     if (kind != TESysIconKindNone && TESysIconHasImage(kind)) enabled = NO;
     IMP orig = TEOriginalIMPFor(self, _cmd);
@@ -5548,6 +5548,7 @@ static void TESysIconSetItemEnabledLongHook(id self, SEL _cmd, NSInteger item, B
         kind = TESysIconKindForItem(item);
     }
     if (kind != TESysIconKindNone) TESysIconRecordActive(kind, enabled);
+    if (kind != TESysIconKindNone) TEIconDiag(@"LONG self=%p kind=%d item=%ld en=%d ctx=%d mask=%u", self, (int)kind, (long)item, enabled ? 1 : 0, (int)gTESysIconCurrentKind, gTESysIconActiveMask);
     if (kind != TESysIconKindNone && TESysIconHasImage(kind)) enabled = NO;
     IMP orig = TEOriginalIMPFor(self, _cmd);
     if (orig) ((void (*)(id, SEL, NSInteger, BOOL, id, id))orig)(self, _cmd, item, enabled, inList, itemPostState);
