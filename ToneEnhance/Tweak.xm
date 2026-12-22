@@ -5314,6 +5314,378 @@ static void TEApplyOverlayLabelStyle(UILabel *label, UIColor *color, UIColor *sh
     }
 }
 
+
+#pragma mark - 系统图标开关（电话助手内置主题图标自绘显示，v2.8.1 移植到状态栏内嵌覆盖层）
+
+// 电话助手 CallAssist 的“系统图标”模块做法：读取 SpringBoard 状态栏条目的启用状态，
+// 再用内置主题目录里的 PNG 自绘显示系统图标。这里把 System 主题的 13 个 PNG
+// 随插件安装到 /Library/PreferenceLoader/Preferences/ToneEnhanceSystemIcons/，
+// 由本插件读取并绘制对应的 7 个系统图标；原生状态栏图标始终拦截隐藏，避免重复。
+typedef NS_ENUM(NSInteger, TESysIconKind) {
+    TESysIconKindNone = 0,
+    TESysIconKindLocation = 1,
+    TESysIconKindBluetooth = 2,
+    TESysIconKindVPN = 3,
+    TESysIconKindRotationLock = 4,
+    TESysIconKindQuietMode = 5,
+    TESysIconKindAlarm = 6,
+    TESysIconKindHeadphones = 7,
+};
+
+static NSString * const kSysIconLocationKey     = @"sysIconLocation";
+static NSString * const kSysIconBluetoothKey    = @"sysIconBluetooth";
+static NSString * const kSysIconVPNKey          = @"sysIconVPN";
+static NSString * const kSysIconRotationLockKey = @"sysIconRotationLock";
+static NSString * const kSysIconQuietModeKey    = @"sysIconQuietMode";
+static NSString * const kSysIconAlarmKey        = @"sysIconAlarm";
+static NSString * const kSysIconHeadphonesKey   = @"sysIconHeadphones";
+
+#define kTESysIconKindCount 7
+#define kTESysIconAllShowMask ((1u << kTESysIconKindCount) - 1u)
+
+static uint32_t gTESysIconShowMask = kTESysIconAllShowMask;
+static uint32_t gTESysIconAppliedMask = kTESysIconAllShowMask;
+static BOOL gTESysIconApplyNeeded = NO;
+static TESysIconKind gTESysIconCurrentKind = TESysIconKindNone;
+// 记录 SpringBoard 当前实际启用了哪些系统图标（与用户开关分离，用于自绘）
+static uint32_t gTESysIconActiveMask = 0;
+
+// 记录每个图标对应的 SpringBoard 内部 item 编号，供非上下文路径复用
+static NSInteger gTESysIconItemIDs[8][6];
+static int gTESysIconItemIDCounts[8];
+
+// 主题图标缓存（按 TESysIconKind 索引）
+static UIImage *gTESysIconCachedImages[8];
+static BOOL gTESysIconImageTried[8];
+
+// 系统图标自绘条（使用电话助手内置主题 System PNG）
+static UIView *gTESysIconBarView = nil;
+static UIImageView *gTESysIconBarImageViews[8] = {0};
+static uint32_t gTESysIconBarRenderedMask = 0xFFFFFFFFu;
+static UIColor *gTESysIconBarTintColor = nil;
+
+static NSString *TESysIconFileNameForKind(TESysIconKind kind) {
+    switch (kind) {
+        case TESysIconKindLocation: return @"Location.png";
+        case TESysIconKindBluetooth: return @"Bluetooth.png";
+        case TESysIconKindVPN: return @"VPN.png";
+        case TESysIconKindRotationLock: return @"RotationLock.png";
+        case TESysIconKindQuietMode: return @"QuietMode.png";
+        case TESysIconKindAlarm: return @"Alarm.png";
+        case TESysIconKindHeadphones: return @"BTHeadphones.png";
+        default: return nil;
+    }
+}
+
+static UIImage *TESysIconImageForKind(TESysIconKind kind) {
+    if (kind <= TESysIconKindNone || kind > kTESysIconKindCount) return nil;
+    if (!gTESysIconImageTried[kind]) {
+        gTESysIconImageTried[kind] = YES;
+        NSString *file = TESysIconFileNameForKind(kind);
+        NSArray<NSString *> *dirs = @[
+            @"/Library/PreferenceLoader/Preferences/ToneEnhanceSystemIcons",
+            @"/var/jb/Library/PreferenceLoader/Preferences/ToneEnhanceSystemIcons"
+        ];
+        for (NSString *dir in dirs) {
+            if (!file) break;
+            NSString *path = [dir stringByAppendingPathComponent:file];
+            UIImage *img = [UIImage imageWithContentsOfFile:path];
+            if (img) {
+                gTESysIconCachedImages[kind] = [img retain];
+                break;
+            }
+        }
+    }
+    return gTESysIconCachedImages[kind];
+}
+
+static BOOL TESysIconHasImage(TESysIconKind kind) {
+    return TESysIconImageForKind(kind) != nil;
+}
+
+static void TESysIconPreloadImages(void) {
+    for (int k = 1; k <= kTESysIconKindCount; k++) {
+        (void)TESysIconImageForKind((TESysIconKind)k);
+    }
+}
+
+static uint32_t TESysIconReadShowMask(void) {
+    uint32_t mask = 0;
+    if (TEPrefBool(kSysIconLocationKey, YES)) mask |= (1u << (TESysIconKindLocation - 1));
+    if (TEPrefBool(kSysIconBluetoothKey, YES)) mask |= (1u << (TESysIconKindBluetooth - 1));
+    if (TEPrefBool(kSysIconVPNKey, YES)) mask |= (1u << (TESysIconKindVPN - 1));
+    if (TEPrefBool(kSysIconRotationLockKey, YES)) mask |= (1u << (TESysIconKindRotationLock - 1));
+    if (TEPrefBool(kSysIconQuietModeKey, YES)) mask |= (1u << (TESysIconKindQuietMode - 1));
+    if (TEPrefBool(kSysIconAlarmKey, YES)) mask |= (1u << (TESysIconKindAlarm - 1));
+    if (TEPrefBool(kSysIconHeadphonesKey, YES)) mask |= (1u << (TESysIconKindHeadphones - 1));
+    return mask;
+}
+
+static void TESysIconSyncPrefs(void) {
+    uint32_t mask = TESysIconReadShowMask();
+    if (mask != gTESysIconShowMask) {
+        gTESysIconShowMask = mask;
+        gTESysIconApplyNeeded = YES;
+    }
+}
+
+static void TESysIconRecordActive(TESysIconKind kind, BOOL active) {
+    if (kind <= TESysIconKindNone || kind > kTESysIconKindCount) return;
+    uint32_t bit = (1u << (kind - 1));
+    if (active) {
+        gTESysIconActiveMask |= bit;
+    } else {
+        gTESysIconActiveMask &= ~bit;
+    }
+}
+
+// 最终需要自绘显示的图标：系统当前启用 + 用户开关开启 + 对应主题 PNG 存在
+static uint32_t TESysIconVisibleMask(void) {
+    uint32_t mask = gTESysIconActiveMask & gTESysIconShowMask & kTESysIconAllShowMask;
+    for (int k = 1; k <= kTESysIconKindCount; k++) {
+        uint32_t bit = (1u << (k - 1));
+        if ((mask & bit) && !TESysIconHasImage((TESysIconKind)k)) mask &= ~bit;
+    }
+    return mask;
+}
+
+static void TESysIconRememberItem(TESysIconKind kind, NSInteger item) {
+    if (kind <= TESysIconKindNone || kind > kTESysIconKindCount) return;
+    int count = gTESysIconItemIDCounts[kind];
+    for (int i = 0; i < count; i++) {
+        if (gTESysIconItemIDs[kind][i] == item) return;
+    }
+    if (count < 6) {
+        gTESysIconItemIDs[kind][count] = item;
+        gTESysIconItemIDCounts[kind] = count + 1;
+    }
+}
+
+// 同一个 item 编号如果同时出现在多个图标组（例如蓝牙与耳机共用一个 item），
+// 无法在无上下文时判断归属，返回 None 交给上下文路径处理，避免误隐藏。
+static TESysIconKind TESysIconKindForItem(NSInteger item) {
+    TESysIconKind found = TESysIconKindNone;
+    for (int kind = 1; kind <= kTESysIconKindCount; kind++) {
+        for (int i = 0; i < gTESysIconItemIDCounts[kind]; i++) {
+            if (gTESysIconItemIDs[kind][i] == item) {
+                if (found != TESysIconKindNone && found != (TESysIconKind)kind) return TESysIconKindNone;
+                found = (TESysIconKind)kind;
+            }
+        }
+    }
+    return found;
+}
+
+static void TESysIconUpdateHook(id self, SEL _cmd, TESysIconKind kind) {
+    TESysIconKind prev = gTESysIconCurrentKind;
+    gTESysIconCurrentKind = kind;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
+    gTESysIconCurrentKind = prev;
+}
+
+#define TE_SYS_ICON_UPDATE_WRAPPER(name, kindValue) \
+static void name(id self, SEL _cmd) { TESysIconUpdateHook(self, _cmd, kindValue); }
+
+TE_SYS_ICON_UPDATE_WRAPPER(TESysIconUpdateLocationHook, TESysIconKindLocation)
+TE_SYS_ICON_UPDATE_WRAPPER(TESysIconUpdateBluetoothHook, TESysIconKindBluetooth)
+TE_SYS_ICON_UPDATE_WRAPPER(TESysIconUpdateHeadphonesHook, TESysIconKindHeadphones)
+TE_SYS_ICON_UPDATE_WRAPPER(TESysIconUpdateVPNHook, TESysIconKindVPN)
+TE_SYS_ICON_UPDATE_WRAPPER(TESysIconUpdateRotationLockHook, TESysIconKindRotationLock)
+TE_SYS_ICON_UPDATE_WRAPPER(TESysIconUpdateQuietModeHook, TESysIconKindQuietMode)
+TE_SYS_ICON_UPDATE_WRAPPER(TESysIconUpdateAlarmHook, TESysIconKindAlarm)
+#undef TE_SYS_ICON_UPDATE_WRAPPER
+
+static void TESysIconSetItemEnabledHook(id self, SEL _cmd, NSInteger item, BOOL enabled) {
+    TESysIconKind kind = gTESysIconCurrentKind;
+    if (kind != TESysIconKindNone) {
+        TESysIconRememberItem(kind, item);
+    } else {
+        kind = TESysIconKindForItem(item);
+    }
+    if (kind != TESysIconKindNone) TESysIconRecordActive(kind, enabled);
+    // 用电话助手内置主题图标自绘替代原生图标；只有主题图标缺失时才保留原生显示
+    if (kind != TESysIconKindNone && TESysIconHasImage(kind)) enabled = NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, NSInteger, BOOL))orig)(self, _cmd, item, enabled);
+}
+
+static void TESysIconSetItemEnabledLongHook(id self, SEL _cmd, NSInteger item, BOOL enabled,
+                                            id inList, id itemPostState) {
+    TESysIconKind kind = gTESysIconCurrentKind;
+    if (kind != TESysIconKindNone) {
+        TESysIconRememberItem(kind, item);
+    } else {
+        kind = TESysIconKindForItem(item);
+    }
+    if (kind != TESysIconKindNone) TESysIconRecordActive(kind, enabled);
+    if (kind != TESysIconKindNone && TESysIconHasImage(kind)) enabled = NO;
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, NSInteger, BOOL, id, id))orig)(self, _cmd, item, enabled, inList, itemPostState);
+}
+
+// 设置页切换开关后主动让状态栏重新计算一次这些 item，保证无需注销即可生效
+static void TESysIconApplyMaskIfNeeded(void) {
+    if (!gTESysIconApplyNeeded && gTESysIconShowMask == gTESysIconAppliedMask) return;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            TESysIconApplyMaskIfNeeded();
+        });
+        return;
+    }
+    Class cls = objc_getClass("SBStatusBarStateAggregator");
+    if (!cls) return;
+    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+    id agg = nil;
+    if ([cls respondsToSelector:sharedSel]) {
+        agg = ((id (*)(id, SEL))objc_msgSend)(cls, sharedSel);
+    }
+    if (!agg) return;
+
+    gTESysIconAppliedMask = gTESysIconShowMask;
+    gTESysIconApplyNeeded = NO;
+
+    NSArray<NSString *> *updateSels = @[
+        @"_updateLocationItem",
+        @"_updateBluetoothItem",
+        @"_updateBluetoothHeadphonesItem",
+        @"_updateBluetoothBatteryItem",
+        @"_updateVPNItem",
+        @"_updateRotationLockItem",
+        @"_updateQuietModeItem",
+        @"_updateAlarmItem"
+    ];
+    for (NSString *name in updateSels) {
+        SEL sel = NSSelectorFromString(name);
+        if ([agg respondsToSelector:sel]) {
+            ((void (*)(id, SEL))objc_msgSend)(agg, sel);
+        }
+    }
+}
+
+static void TEInstallSystemIconHooks(void) {
+    Class cls = objc_getClass("SBStatusBarStateAggregator");
+    if (!cls) return;
+
+    TESysIconPreloadImages();
+    TEHookClassSelector("SBStatusBarStateAggregator", "_updateLocationItem", (IMP)TESysIconUpdateLocationHook);
+    TEHookClassSelector("SBStatusBarStateAggregator", "_updateBluetoothItem", (IMP)TESysIconUpdateBluetoothHook);
+    TEHookClassSelector("SBStatusBarStateAggregator", "_updateBluetoothHeadphonesItem", (IMP)TESysIconUpdateHeadphonesHook);
+    TEHookClassSelector("SBStatusBarStateAggregator", "_updateBluetoothBatteryItem", (IMP)TESysIconUpdateHeadphonesHook);
+    TEHookClassSelector("SBStatusBarStateAggregator", "_updateVPNItem", (IMP)TESysIconUpdateVPNHook);
+    TEHookClassSelector("SBStatusBarStateAggregator", "_updateRotationLockItem", (IMP)TESysIconUpdateRotationLockHook);
+    TEHookClassSelector("SBStatusBarStateAggregator", "_updateQuietModeItem", (IMP)TESysIconUpdateQuietModeHook);
+    TEHookClassSelector("SBStatusBarStateAggregator", "_updateAlarmItem", (IMP)TESysIconUpdateAlarmHook);
+    TEHookClassSelector("SBStatusBarStateAggregator", "_setItem:enabled:", (IMP)TESysIconSetItemEnabledHook);
+    TEHookClassSelector("SBStatusBarStateAggregator", "_setItem:enabled:inList:itemPostState:", (IMP)TESysIconSetItemEnabledLongHook);
+
+    gTESysIconApplyNeeded = YES;
+    TESysIconSyncPrefs();
+    TESysIconApplyMaskIfNeeded();
+}
+
+// 把自绘系统图标条画进当前状态栏内嵌的覆盖层（坐标与时间/网速/电池标签一致，随原生状态栏一起显隐）
+static CGFloat TESysIconNativeRightItemsMinX(UIView *contentView, CGFloat screenWidth) {
+    UIView *modern = contentView.superview;
+    for (int i = 0; i < 5 && modern; i++) {
+        NSString *cn = NSStringFromClass([modern class]) ?: @"";
+        if ([cn rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) break;
+        modern = modern.superview;
+    }
+    if (!modern) return screenWidth;
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:modern];
+    NSUInteger head = 0;
+    CGFloat minX = screenWidth;
+    NSInteger budget = 600;
+    while (head < queue.count && budget-- > 0) {
+        UIView *v = (UIView *)[queue objectAtIndex:head];
+        head++;
+        for (UIView *sub in v.subviews) [queue addObject:sub];
+        if (v == contentView || [v isDescendantOfView:contentView]) continue;
+        NSString *cn = NSStringFromClass([v class]) ?: @"";
+        if ([cn rangeOfString:@"ItemView"].location == NSNotFound) continue;
+        if (v.hidden || v.alpha <= 0.01) continue;
+        CGRect r = [v convertRect:v.bounds toView:contentView];
+        if (r.size.width < 3.0 || r.size.width > 120.0) continue;
+        if (r.size.height < 5.0 || r.size.height > 60.0) continue;
+        if (r.origin.x < screenWidth * 0.5) continue;
+        if (r.origin.x + r.size.width < 0.0 || r.origin.x > screenWidth) continue;
+        if (r.origin.x < minX) minX = r.origin.x;
+    }
+    return minX;
+}
+
+static void TESysIconRenderBar(UIColor *color) {
+    if (!gTESysIconBarView) return;
+    uint32_t mask = TESysIconVisibleMask();
+    const CGFloat iconH = 13.0;
+    const CGFloat gap = 3.0;
+    CGFloat widths[8] = {0};
+    CGFloat totalW = 0.0;
+    int count = 0;
+    for (int k = 1; k <= kTESysIconKindCount; k++) {
+        if ((mask & (1u << (k - 1))) == 0) continue;
+        UIImage *img = TESysIconImageForKind((TESysIconKind)k);
+        if (!img) continue;
+        CGFloat w = MAX(6.0, round(iconH * img.size.width / MAX(1.0, img.size.height)));
+        widths[k] = w;
+        totalW += (count > 0 ? gap : 0.0) + w;
+        count++;
+    }
+
+    if (count == 0) {
+        for (int k = 1; k <= kTESysIconKindCount; k++) {
+            if (gTESysIconBarImageViews[k]) gTESysIconBarImageViews[k].hidden = YES;
+        }
+        gTESysIconBarView.hidden = YES;
+        gTESysIconBarRenderedMask = mask;
+        if (gTESysIconBarTintColor != color) {
+            [gTESysIconBarTintColor release];
+            gTESysIconBarTintColor = [color copy];
+        }
+        return;
+    }
+
+    CGSize screen = TEOverlayScreenSize();
+    // 状态栏图标行内垂直居中（与原生 WiFi/电池/自定义时间同一行）
+    CGFloat originY = 14.0;
+    // 靠原生右侧图标（WiFi/电池/信号）左边紧邻排列，避免重叠；找不到时回退到右侧固定留白
+    CGFloat rightEdge = screen.width - 96.0;
+    if (gTEOverlayHostView) {
+        CGFloat nativeMinX = TESysIconNativeRightItemsMinX(gTEOverlayContentView, screen.width);
+        if (nativeMinX < rightEdge) rightEdge = nativeMinX - 4.0;
+    }
+    const CGFloat barH = iconH + 2.0;
+    CGFloat originX = MAX(2.0, rightEdge - totalW);
+    gTESysIconBarView.frame = CGRectMake(originX, originY, totalW, barH);
+
+    CGFloat cursor = 0.0;
+    for (int k = 1; k <= kTESysIconKindCount; k++) {
+        UIImageView *iv = gTESysIconBarImageViews[k];
+        if (!iv) continue;
+        if ((mask & (1u << (k - 1))) == 0) {
+            iv.hidden = YES;
+            continue;
+        }
+        UIImage *img = TESysIconImageForKind((TESysIconKind)k);
+        if (!img) {
+            iv.hidden = YES;
+            continue;
+        }
+        iv.image = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+        iv.tintColor = color ?: [UIColor whiteColor];
+        iv.frame = CGRectMake(cursor, 1.0, widths[k], iconH);
+        iv.hidden = NO;
+        cursor += widths[k] + gap;
+    }
+    gTESysIconBarView.hidden = NO;
+    gTESysIconBarRenderedMask = mask;
+    if (gTESysIconBarTintColor != color) {
+        [gTESysIconBarTintColor release];
+        gTESysIconBarTintColor = [color copy];
+    }
+}
+
 static void TECreateOverlayContentIfNeeded(void) {
     if (gTEOverlayContentView) return;
     CGSize screen = TEOverlayScreenSize();
@@ -5354,6 +5726,24 @@ static void TECreateOverlayContentIfNeeded(void) {
     [gTETimeOverlayContainer addSubview:gTETimeDateLabel];
     [gTETimeOverlayContainer addSubview:gTETimeLunarLabel];
     [gTEOverlayContentView addSubview:gTETimeOverlayContainer];
+
+    gTESysIconBarView = [[UIView alloc] initWithFrame:CGRectZero];
+    gTESysIconBarView.backgroundColor = [UIColor clearColor];
+    gTESysIconBarView.clipsToBounds = NO;
+    gTESysIconBarView.userInteractionEnabled = NO;
+    gTESysIconBarView.hidden = YES;
+    for (int k = 1; k <= kTESysIconKindCount; k++) {
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectZero];
+        iv.backgroundColor = [UIColor clearColor];
+        iv.contentMode = UIViewContentModeScaleAspectFit;
+        iv.clipsToBounds = NO;
+        iv.hidden = YES;
+        gTESysIconBarImageViews[k] = iv;
+        [gTESysIconBarView addSubview:iv];
+        [iv release];
+    }
+    gTESysIconBarRenderedMask = 0xFFFFFFFFu;
+    [gTEOverlayContentView addSubview:gTESysIconBarView];
 }
 
 static UIView *TEFindForegroundViewInStatusBar(UIView *v, NSInteger depth) {
@@ -5831,6 +6221,15 @@ static void TERefreshOverlayVisibilityAndStyle(void) {
     CGSize offset = CGSizeZero;
     TEOverlayCurrentStyle(&color, &shadow, &offset);
 
+    uint32_t sysVisibleMask = TESysIconVisibleMask();
+    if (gTESysIconBarView) {
+        if (sysVisibleMask != gTESysIconBarRenderedMask ||
+            !gTESysIconBarTintColor || ![gTESysIconBarTintColor isEqual:color]) {
+            TESysIconRenderBar(color);
+        }
+    }
+    BOOL sysAllowed = (sysVisibleMask != 0) && gTESysIconBarView != nil;
+
     for (UILabel *label in @[gTENetOverlayLabel && gTENetOverlayLabel ? gTENetOverlayLabel : (UILabel *)[NSNull null],
                              gTEBatteryOverlayLabel && gTEBatteryOverlayLabel ? gTEBatteryOverlayLabel : (UILabel *)[NSNull null],
                              gTEChargeOverlayLabel && gTEChargeOverlayLabel ? gTEChargeOverlayLabel : (UILabel *)[NSNull null],
@@ -5845,8 +6244,9 @@ static void TERefreshOverlayVisibilityAndStyle(void) {
     if (gTEBatteryOverlayLabel) gTEBatteryOverlayLabel.hidden = !batAllowed;
     if (gTEChargeOverlayLabel) gTEChargeOverlayLabel.hidden = !chgAllowed;
     if (gTETimeOverlayContainer) gTETimeOverlayContainer.hidden = !timeAllowed;
+    if (gTESysIconBarView) gTESysIconBarView.hidden = !sysAllowed;
 
-    BOOL showAny = (timeAllowed || netAllowed || batAllowed || chgAllowed);
+    BOOL showAny = (timeAllowed || netAllowed || batAllowed || chgAllowed || sysAllowed);
 
     // 内容容器直接挂在原生状态栏的 _UIStatusBarForegroundView 内：
     // 系统隐藏状态栏时会把 UIStatusBar_Modern 根视图 alpha 淡到 0（App 上滑/滚动隐藏、
@@ -6358,6 +6758,7 @@ static void TEOverlayTick(void) {
     CFPreferencesAppSynchronize((__bridge CFStringRef)kTEPrefsDomain);
     TEMigrateOverlayPrefsIfNeeded();
     TEReloadOverlayFeatureFlags();
+    TESysIconApplyMaskIfNeeded();
     TEEnsureOverlayContentAndHost();
     TEUpdateStatusBarTimeState();
 
@@ -6477,6 +6878,7 @@ static void TEInstallStatusOverlayHooks(void) {
     // 状态栏自定义内容以内嵌子视图挂到主状态栏 _UIStatusBarForegroundView，
     // 由系统根视图 alpha 统一控制隐藏/恢复；这里只保留原生时钟隐藏所需的 setter hook。
     TEInstallStatusBarStringHooks();
+    TEInstallSystemIconHooks();
     // v2.7.34 TEMP DIAG: Switcher 状态栏 alpha/hidden 调用栈
     // v2.7.40: 只保留 UIStatusBar_Modern setAlpha:（控制中心期间抑制隐藏）；其余诊断 hook 已移除
     TEHookClassSelector("UIStatusBar_Modern", "setAlpha:", (IMP)TESBDiagSetAlphaHook);
