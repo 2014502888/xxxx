@@ -5526,16 +5526,6 @@ static UIView *TEFindStatusBarHostView(void) {
             if (!switcherWin) switcherWin = w;
         }
     }
-    // v2.7.46: 通知中心下拉阶段（未锁屏、CoverSheet 窗口可见且层级 >= UIStatusBarWindow）：
-    // 随下拉滑下来的是 CoverSheet 自己那套 UIStatusBar_Modern，把内容挂进它里面才能跟原生图标同时出现，
-    // 不再等系统把 UIStatusBarWindow 提到最上层（之前要等下拉动画快结束才看到，表现为下拉延迟）。
-    if (coverWin && !TEIsLocked() && (!statusWin || coverWin.windowLevel >= statusWin.windowLevel - 0.5)) {
-        NSInteger ccnt = 0;
-        UIView *cm = TEFindVisibleStatusBarModernDeep(coverWin, coverWin, &ccnt);
-        if (cm) return TEOverlayHostFromStatusBarModern(cm);
-        // v2.7.49: 下拉过渡早期 CoverSheet 状态栏还没通过可见性检查时，先挂到 CoverSheet 窗口本体随下拉一起滑出，避免宿主空窗闪一下
-        return coverWin;
-    }
     if (statusWin && TEControlCenterPresented() && !({ NSInteger ccs = 0; switcherWin ? (TEFindVisibleStatusBarModernDeep(switcherWin, switcherWin, &ccs) != nil) : NO; })) {
         UIView *ccM = TEFindModernInWindow(statusWin);
         if (ccM) return TEOverlayHostFromStatusBarModern(ccM);
@@ -5589,7 +5579,7 @@ static void TEAttachOverlayContentToStatusBarHost(void) {
         }
     }
     if (!host) {
-        if (gTEOverlayHostView && gTEOverlayHostView.window && (TEOverlayCoverSheetPresented() || TEControlCenterPresented())) return; // v2.7.50: 过渡空窗保留上一宿主
+        if (gTEOverlayHostView && gTEOverlayHostView.window && TEControlCenterPresented()) return; // v2.7.50: 控制中心过渡空窗保留上一宿主（通知中心下拉时不保留，等完全展开再显示）
         gTEOverlayHostView = nil;
         return;
     }
