@@ -7146,128 +7146,60 @@ static UIView *TEFindNativeBatteryItemView(void) {
         if (TEBatteryOverlayRectLooksValid(cachedR)) return gTEBatteryNativeItemView;
     }
 
-    NSMutableArray *windows = [NSMutableArray array];
-    if (hostWin) [windows addObject:hostWin];
-    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
-        if (!w || w == hostWin) continue;
-        if (w.hidden || w.alpha <= 0.01 || w.bounds.size.width < 20.0) continue;
-        NSString *wc = NSStringFromClass([w class]) ?: @"";
-        if ([wc rangeOfString:@"ControlCenter"].location != NSNotFound) continue;
-        [windows addObject:w];
-    }
-
-    static int sScanLogs = 0;
-    NSMutableString *diagNear = [NSMutableString string];
+    // v2.8.13: 控制中心/通知中心返回时宿主状态栏会在几套实例间切换，缓存失效后只扫当前宿主所在窗口，
+    // 找到电池立即返回。旧实现每 50ms 扫描所有窗口各 2200 个节点并写诊断日志，主线程被拖住数百毫秒，
+    // 表现为返回后只有依赖电池位置的百分比数字迟迟不出现。
     UIView *bestStrong = nil;
     UIView *bestBattery = nil;
     UIView *bestGeom = nil;
-    UIWindow *bestGeomWin = nil;
     CGFloat bestGeomScore = -1.0;
     CGFloat screenW = TEOverlayScreenSize().width;
 
-    for (UIWindow *w in windows) {
-        if (!w || w.hidden || w.alpha <= 0.01) continue;
-        NSMutableArray *queue = [NSMutableArray arrayWithObject:w];
-        NSUInteger head = 0, scanned = 0;
-        while (head < queue.count && scanned < 2200) {
-            UIView *v = queue[head++];
-            scanned++;
-            if (TEViewIsOurOverlayTree(v)) continue;
-            for (UIView *sub in v.subviews) [queue addObject:sub];
-            if (!TEViewVisibleForStatusBar(v)) continue;
-            CGRect r = [v convertRect:v.bounds toView:w];
-            NSString *cls = NSStringFromClass([v class]) ?: @"";
-            NSString *lcls = [cls lowercaseString];
-            BOOL nearTopRight = (r.origin.x > screenW - 95.0 && r.origin.y < 52.0 &&
-                                 r.origin.x < screenW + 10.0);
-            BOOL smallBarSize = (r.size.width >= 12.0 && r.size.width <= 55.0 &&
-                                 r.size.height >= 6.0 && r.size.height <= 30.0);
-            if (!nearTopRight || !smallBarSize) continue;
-            BOOL clsBattery = ([lcls rangeOfString:@"battery"].location != NSNotFound);
-            if (sScanLogs < 24 && diagNear.length < 1200 && (clsBattery || w == hostWin)) {
-                [diagNear appendFormat:@"%@|%@(%.1f,%.1f,%.1fx%.1f)%s ", cls, NSStringFromClass([w class]),
-                 r.origin.x, r.origin.y, r.size.width, r.size.height, clsBattery ? "*" : ""];
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:hostWin];
+    NSUInteger head = 0, scanned = 0;
+    while (head < queue.count && scanned < 2600) {
+        UIView *v = queue[head++];
+        scanned++;
+        if (TEViewIsOurOverlayTree(v)) continue;
+        for (UIView *sub in v.subviews) [queue addObject:sub];
+        if (!TEViewVisibleForStatusBar(v)) continue;
+        CGRect r = [v convertRect:v.bounds toView:hostWin];
+        NSString *cls = NSStringFromClass([v class]) ?: @"";
+        NSString *lcls = [cls lowercaseString];
+        BOOL nearTopRight = (r.origin.x > screenW - 95.0 && r.origin.y < 52.0 &&
+                             r.origin.x < screenW + 10.0);
+        BOOL smallBarSize = (r.size.width >= 12.0 && r.size.width <= 55.0 &&
+                             r.size.height >= 6.0 && r.size.height <= 30.0);
+        if (!nearTopRight || !smallBarSize) continue;
+        if ([lcls rangeOfString:@"battery"].location != NSNotFound) {
+            if ([lcls rangeOfString:@"charging"].location != NSNotFound) continue;
+            if ([lcls rangeOfString:@"itemview"].location != NSNotFound) {
+                bestStrong = v;
+                break;
             }
-            if (clsBattery) {
-                if ([lcls rangeOfString:@"charging"].location != NSNotFound) continue;
-                if ([lcls rangeOfString:@"itemview"].location != NSNotFound) {
-                    if (!bestStrong && w == hostWin) bestStrong = v;
-                    if (!bestStrong) bestStrong = v;
-                } else if (!bestBattery && w == hostWin) {
-                    bestBattery = v;
-                } else if (!bestBattery) {
-                    bestBattery = v;
-                }
-                continue;
-            }
-            if (w == hostWin) {
-                // 几何兜底：状态栏最右侧、电池比例的小视图
-                CGFloat ratio = r.size.width / MAX(1.0, r.size.height);
-                if (r.size.width >= 18.0 && r.size.width <= 44.0 &&
-                    r.size.height >= 8.0 && r.size.height <= 24.0 &&
-                    ratio >= 1.4 && ratio <= 3.2) {
-                    CGFloat score = r.origin.x + (ratio >= 1.8 && ratio <= 2.6 ? 30.0 : 0.0);
-                    if ([lcls rangeOfString:@"wifi"].location != NSNotFound) score -= 100.0;
-                    if (score > bestGeomScore) { bestGeomScore = score; bestGeom = v; bestGeomWin = w; }
-                }
-            }
+            if (!bestBattery) bestBattery = v;
+            if (bestBattery) break;
+            continue;
+        }
+        // 几何兜底：状态栏最右侧、电池比例的小视图
+        CGFloat ratio = r.size.width / MAX(1.0, r.size.height);
+        if (r.size.width >= 18.0 && r.size.width <= 44.0 &&
+            r.size.height >= 8.0 && r.size.height <= 24.0 &&
+            ratio >= 1.4 && ratio <= 3.2) {
+            CGFloat score = r.origin.x + (ratio >= 1.8 && ratio <= 2.6 ? 30.0 : 0.0);
+            if ([lcls rangeOfString:@"wifi"].location != NSNotFound) score -= 100.0;
+            if (score > bestGeomScore) { bestGeomScore = score; bestGeom = v; }
         }
     }
 
     UIView *best = bestStrong ?: bestBattery ?: bestGeom;
-    (void)bestGeomWin;
     if (best && gTEOverlayContentView) {
         CGRect bestR = [best convertRect:best.bounds toView:gTEOverlayContentView];
         if (!TEBatteryOverlayRectLooksValid(bestR)) best = nil;
     }
-    if (!best && gTEBatteryNativeItemView) {
+    if (best != gTEBatteryNativeItemView) {
         [gTEBatteryNativeItemView release];
-        gTEBatteryNativeItemView = nil;
-    }
-    if (best) {
-        if (sScanLogs < 24) {
-            sScanLogs++;
-            CGRect br = [best convertRect:best.bounds toView:hostWin];
-            TEIconDiag3(@"bscan host=%@ hwin=%@ best=%@ f=(%.1f,%.1f,%.1fx%.1f) near=[%@]",
-                        NSStringFromClass([host class]), NSStringFromClass([hostWin class]),
-                        NSStringFromClass([best class]), br.origin.x, br.origin.y, br.size.width, br.size.height, diagNear);
-        }
-        if (best != gTEBatteryNativeItemView) {
-            [gTEBatteryNativeItemView release];
-            gTEBatteryNativeItemView = [best retain];
-        }
-    } else if (sScanLogs < 24) {
-        sScanLogs++;
-        NSMutableString *winInfo = [NSMutableString string];
-        for (UIWindow *w in TEAllWindowsIncludingScenes()) {
-            if (!w) continue;
-            if (winInfo.length < 600) {
-                [winInfo appendFormat:@"%@(h=%d a=%.2f lv=%.0f %.0fx%.0f) ",
-                 NSStringFromClass([w class]), w.hidden ? 1 : 0, w.alpha, (double)w.windowLevel,
-                 w.bounds.size.width, w.bounds.size.height];
-            }
-        }
-        NSMutableString *allBatt = [NSMutableString string];
-        for (UIWindow *w in TEAllWindowsIncludingScenes()) {
-            if (!w) continue;
-            NSMutableArray *q = [NSMutableArray arrayWithObject:w];
-            NSUInteger h = 0, sc = 0;
-            while (h < q.count && sc < 2500) {
-                UIView *v = q[h++]; sc++;
-                if (TEViewIsOurOverlayTree(v)) continue;
-                for (UIView *sub in v.subviews) [q addObject:sub];
-                NSString *cls = NSStringFromClass([v class]) ?: @"";
-                NSString *lcls = [cls lowercaseString];
-                if ([lcls rangeOfString:@"battery"].location == NSNotFound) continue;
-                if (allBatt.length > 800) break;
-                CGRect r = [v convertRect:v.bounds toView:w];
-                [allBatt appendFormat:@"%@|%@(%.0f,%.0f,%.0fx%.0f,v%d) ",
-                 cls, NSStringFromClass([w class]), r.origin.x, r.origin.y,
-                 r.size.width, r.size.height, TEViewVisibleForStatusBar(v) ? 1 : 0];
-            }
-        }
-        TEIconDiag3(@"bscan host=%@ hwin=%@ best=NIL near=[%@] wins=[%@] allBatt=[%@]",
-                    NSStringFromClass([host class]), NSStringFromClass([hostWin class]), diagNear, winInfo, allBatt);
+        gTEBatteryNativeItemView = [best retain];
     }
     return gTEBatteryNativeItemView;
 }
@@ -7282,7 +7214,6 @@ static void TERenderBatteryPercentOverlay(UIColor *statusColor) {
     // 不要立刻隐藏数字，沿用最后一次有效的电池位置，跟网速/温度标签一起同步显示。
     static CGRect sLastValidBatteryRect;
     static BOOL sHasLastValidBatteryRect = NO;
-    static CGSize sLastValidContentSize;
     UIView *item = TEFindNativeBatteryItemView();
     CGRect r = CGRectZero;
     BOOL hasRect = NO;
@@ -7292,13 +7223,12 @@ static void TERenderBatteryPercentOverlay(UIColor *statusColor) {
             hasRect = YES;
             sLastValidBatteryRect = r;
             sHasLastValidBatteryRect = YES;
-            sLastValidContentSize = gTEOverlayContentView.bounds.size;
         }
     }
     if (!hasRect && sHasLastValidBatteryRect) {
-        CGSize curSize = gTEOverlayContentView.bounds.size;
-        if (curSize.width > 1.0 && fabs(curSize.width - sLastValidContentSize.width) < 2.0 &&
-            TEBatteryOverlayRectLooksValid(sLastValidBatteryRect)) {
+        // v2.8.13: 过渡期找不到原生电池（宿主正在切换）时无条件沿用最后一次有效位置，
+        // 不再额外比较容器尺寸，保证数字与网速/温度同帧显示。
+        if (TEBatteryOverlayRectLooksValid(sLastValidBatteryRect)) {
             r = sLastValidBatteryRect;
             hasRect = YES;
         }
@@ -7324,21 +7254,8 @@ static void TERenderBatteryPercentOverlay(UIColor *statusColor) {
                                               r.origin.y + (r.size.height - textH) * 0.5 - 0.5,
                                               textW, textH);
     gTEBatteryPercentLabel.hidden = NO;
-    static int sLabelLogCount = 0;
-    NSString *nowKey = [NSString stringWithFormat:@"%@|%.0f,%.0f,%.0fx%.0f|%d|%@|%@|h%d",
-                        text, r.origin.x, r.origin.y, r.size.width, r.size.height,
-                        gTEBatteryPercentValue, txtColor, NSStringFromClass([item class]),
-                        gTEBatteryPercentLabel.hidden ? 1 : 0];
-    static NSString *sLastLabelKey = nil;
-    if ((!sLastLabelKey || ![sLastLabelKey isEqualToString:nowKey]) && sLabelLogCount < 20) {
-        sLabelLogCount++;
-        [sLastLabelKey release];
-        sLastLabelKey = [nowKey copy];
-        TEIconDiag3(@"pct label %@ statusColor=%@ txt=%@ frame=(%.1f,%.1f,%.1fx%.1f) item=%@ r=(%.1f,%.1f,%.1fx%.1f)",
-                    text, statusColor, txtColor,
-                    gTEBatteryPercentLabel.frame.origin.x, gTEBatteryPercentLabel.frame.origin.y,
-                    gTEBatteryPercentLabel.frame.size.width, gTEBatteryPercentLabel.frame.size.height,
-                    NSStringFromClass([item class]), r.origin.x, r.origin.y, r.size.width, r.size.height);
+    if (gTEOverlayContentView.subviews.lastObject != gTEBatteryPercentLabel) {
+        [gTEOverlayContentView bringSubviewToFront:gTEBatteryPercentLabel];
     }
 }
 
