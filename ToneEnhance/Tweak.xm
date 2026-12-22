@@ -7627,7 +7627,67 @@ static void TERefreshCoverMirror(void) {
         gTEStatusWinMirrorView.image = gTECoverMirrorView.image;
     }
 }
+static void TECarrierDiagLogLine(NSString *line) {
+    if (!line) return;
+    FILE *fp = fopen("/var/mobile/Library/Preferences/te_carrier_diag.log", "a");
+    if (!fp) fp = fopen("/private/var/mobile/Library/Preferences/te_carrier_diag.log", "a");
+    if (fp) { fputs([line UTF8String], fp); fputs("\n", fp); fclose(fp); }
+}
+
+static void TEDiagLockCarrierViewsOnce(void) {
+    static BOOL sDumped = NO;
+    if (sDumped) return;
+    if (!TEOverlayCoverSheetPresented() && !TEIsLocked()) return;
+    static int sCoverTicks = 0;
+    sCoverTicks++;
+    if (sCoverTicks < 20) return;
+    sDumped = YES;
+    TECarrierDiagLogLine(@"=== CARRIER DUMP ===");
+    NSInteger hits = 0;
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        if (!w) continue;
+        NSString *wcls = NSStringFromClass([w class]) ?: @"?";
+        TECarrierDiagLogLine([NSString stringWithFormat:@"WIN %@ h=%d a=%.2f lv=%.0f f=%@", wcls, w.hidden ? 1 : 0, w.alpha, (double)w.windowLevel, NSStringFromCGRect(w.bounds)]);
+        NSMutableArray *q = [NSMutableArray arrayWithObject:w];
+        NSUInteger head = 0, scanned = 0;
+        while (head < q.count && scanned < 8000 && hits < 80) {
+            UIView *v = q[head++]; scanned++;
+            for (UIView *sub in v.subviews) [q addObject:sub];
+            NSString *cls = NSStringFromClass([v class]) ?: @"?";
+            NSString *lcls = [cls lowercaseString];
+            NSString *txt = @"";
+            if ([v respondsToSelector:@selector(text)]) {
+                id t = [v performSelector:@selector(text)];
+                if ([t isKindOfClass:[NSString class]]) txt = (NSString *)t;
+            }
+            if (txt.length == 0 && [v respondsToSelector:@selector(attributedText)]) {
+                id t = [v performSelector:@selector(attributedText)];
+                if ([t isKindOfClass:[NSAttributedString class]]) txt = [(NSAttributedString *)t string] ?: @"";
+            }
+            if (txt.length == 0 && [v respondsToSelector:@selector(string)]) {
+                id t = [v performSelector:@selector(string)];
+                if ([t isKindOfClass:[NSString class]]) txt = (NSString *)t;
+            }
+            CGRect r = [v convertRect:v.bounds toView:nil];
+            BOOL topLeft = (r.origin.x >= -10.0 && r.origin.x < 240.0 && r.origin.y >= -10.0 && r.origin.y < 85.0 && r.size.width > 1.0 && r.size.height > 1.0);
+            BOOL nameHit = ([lcls rangeOfString:@"carrier"].location != NSNotFound || [lcls rangeOfString:@"operator"].location != NSNotFound || [lcls rangeOfString:@"serviceitem"].location != NSNotFound || [lcls rangeOfString:@"stringview"].location != NSNotFound || [lcls rangeOfString:@"statusbar"].location != NSNotFound);
+            BOOL txtHit = (txt.length > 0 && topLeft);
+            if (!nameHit && !txtHit) continue;
+            if (txt.length == 0 && !([lcls rangeOfString:@"carrier"].location != NSNotFound || [lcls rangeOfString:@"operator"].location != NSNotFound || [lcls rangeOfString:@"serviceitem"].location != NSNotFound)) continue;
+            hits++;
+            NSMutableString *chain = [NSMutableString string];
+            UIView *sv = v.superview;
+            for (int i = 0; sv && i < 5; i++, sv = sv.superview) {
+                [chain appendFormat:@"<-%@ ", NSStringFromClass([sv class]) ?: @"?"];
+            }
+            TECarrierDiagLogLine([NSString stringWithFormat:@"HIT win=%@ cls=%@ f=(%.1f,%.1f,%.1fx%.1f) h=%d a=%.2f txt=[%@] chain=%@", wcls, cls, r.origin.x, r.origin.y, r.size.width, r.size.height, v.hidden ? 1 : 0, v.alpha, txt, chain]);
+        }
+    }
+    TECarrierDiagLogLine([NSString stringWithFormat:@"=== DONE hits=%ld ===", (long)hits]);
+}
+
 static void TECheckStatusBarChange(void) {
+    TEDiagLockCarrierViewsOnce();
     TEDiagCoverTick();
     TEForceSwitcherStatusBarVisibleDuringCC();
     TEDiagStateCheck();
