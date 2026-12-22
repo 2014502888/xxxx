@@ -443,6 +443,34 @@
 		</dict>
 		<dict>
 			<key>cell</key>
+			<string>PSTableCell</string>
+			<key>key</key>
+			<string>te_iconStyleInline</string>
+			<key>label</key>
+			<string></string>
+			<key>height</key>
+			<real>132.0</real>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>15系统开启16系统原生电量显示，其他系统可能失效</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.chinapost.toneenhance</string>
+			<key>key</key>
+			<string>batteryPercent16Enabled</string>
+			<key>label</key>
+			<string>开启16系统电量显示</string>
+		</dict>
+		<dict>
+			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
 			<string>状态栏网速</string>

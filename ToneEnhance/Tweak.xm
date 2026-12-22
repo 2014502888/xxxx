@@ -2394,6 +2394,7 @@ static NSString * const kBatteryInfoBoldKey = @"batteryInfoBold";
 static NSString * const kBatteryTempPrefixKey = @"batteryTempPrefix";
 static NSString * const kBatteryCurrentPrefixKey = @"batteryCurrentPrefix";
 static NSString * const kBatteryPrefixKey = @"batteryPrefix";
+static NSString * const kBatteryPercent16Key = @"batteryPercent16Enabled";
 
 static NSString * const kChargePowerEnabledKey = @"chargePowerEnabled";
 static NSString * const kChargePowerShowOnLockKey = @"chargePowerShowOnLockScreen";
@@ -2407,6 +2408,12 @@ static NSString * const kTimeOverlayShowOnLockKey = @"timeOverlayShowOnLockScree
 static NSString * const kTimeOverlayFontSizeKey = @"timeOverlayFontSize";
 static NSString * const kTimeOverlayWeightKey = @"timeOverlayWeight";
 static NSString * const kTimeOverlayBoldKey = @"timeOverlayBold";
+
+// 系统图标位置/缩放设置
+static NSString * const kSysIconMoveStepKey = @"sysIconMoveStep";
+static NSString * const kSysIconOffsetXKey = @"sysIconOffsetX";
+static NSString * const kSysIconOffsetYKey = @"sysIconOffsetY";
+static NSString * const kSysIconScaleKey = @"sysIconScale";
 
 static NSString * const kOverlayMoveStepKey = @"overlayMoveStep";
 static NSString * const kOverlayMetricsVersionKey = @"overlayMetricsVersion";
@@ -2424,6 +2431,14 @@ static const int kTEDefaultTimeWeightLevel = 13;
 static const double kTEPositionStepMin = 1.0;
 static const double kTEPositionStepMax = 20.0;
 static const double kTEPositionStepDefault = 1.0;
+static const double kTEIconScaleMin = 50.0;
+static const double kTEIconScaleMax = 200.0;
+static const double kTEIconScaleDefault = 100.0;
+static const double kTEIconScaleStep = 5.0;
+static const CGFloat kTEIconOffsetXMin = -200.0;
+static const CGFloat kTEIconOffsetXMax = 200.0;
+static const CGFloat kTEIconOffsetYMin = -60.0;
+static const CGFloat kTEIconOffsetYMax = 60.0;
 
 static NSString * const kTENetGroupLabel = @"状态栏网速";
 static NSString * const kTEBatteryGroupLabel = @"电池温度与实时电流";
@@ -2447,6 +2462,8 @@ typedef struct {
     double voltageMV;
     BOOL charging;
     BOOL externalConnected;
+    BOOL hasPercent;
+    double percent;
 } TEBatteryMetrics;
 
 typedef struct {
@@ -2640,6 +2657,48 @@ static double TEOverlayPositionStepPrefForKind(TEStatusOverlayKind kind) {
     step = round(step);
     if (!isfinite(step) || step <= 0.0) step = kTEPositionStepDefault;
     return MIN(MAX(step, kTEPositionStepMin), kTEPositionStepMax);
+}
+
+static double TEIconMoveStepPref(void) {
+    double step = round(TEPrefDouble(kSysIconMoveStepKey, kTEPositionStepDefault));
+    if (!isfinite(step) || step <= 0.0) step = kTEPositionStepDefault;
+    return MIN(MAX(step, kTEPositionStepMin), kTEPositionStepMax);
+}
+
+static double TEIconScalePref(void) {
+    double v = round(TEPrefDouble(kSysIconScaleKey, kTEIconScaleDefault));
+    if (!isfinite(v) || v <= 0.0) v = kTEIconScaleDefault;
+    return MIN(MAX(v, kTEIconScaleMin), kTEIconScaleMax);
+}
+
+static CGPoint TEIconOffsetPref(void) {
+    double x = round(TEPrefDouble(kSysIconOffsetXKey, 0.0));
+    double y = round(TEPrefDouble(kSysIconOffsetYKey, 0.0));
+    if (!isfinite(x)) x = 0.0;
+    if (!isfinite(y)) y = 0.0;
+    x = MIN(MAX(x, (double)kTEIconOffsetXMin), (double)kTEIconOffsetXMax);
+    y = MIN(MAX(y, (double)kTEIconOffsetYMin), (double)kTEIconOffsetYMax);
+    return CGPointMake((CGFloat)x, (CGFloat)y);
+}
+
+static void TEPrefsChangeIconMoveStep(double delta) {
+    double step = TEIconMoveStepPref() + delta;
+    step = MIN(MAX(round(step), kTEPositionStepMin), kTEPositionStepMax);
+    TESetPrefDouble(kSysIconMoveStepKey, step);
+}
+
+static void TEPrefsChangeIconScale(double delta) {
+    double v = TEIconScalePref() + delta;
+    v = MIN(MAX(v, kTEIconScaleMin), kTEIconScaleMax);
+    TESetPrefDouble(kSysIconScaleKey, v);
+}
+
+static void TEPrefsChangeIconOffset(CGFloat dx, CGFloat dy) {
+    CGPoint p = TEIconOffsetPref();
+    p.x = MIN(MAX(p.x + dx, kTEIconOffsetXMin), kTEIconOffsetXMax);
+    p.y = MIN(MAX(p.y + dy, kTEIconOffsetYMin), kTEIconOffsetYMax);
+    TESetPrefDouble(kSysIconOffsetXKey, (double)p.x);
+    TESetPrefDouble(kSysIconOffsetYKey, (double)p.y);
 }
 
 static CGPoint TEOverlayDefaultOrigin(TEStatusOverlayKind kind) {
@@ -3649,12 +3708,205 @@ static void TELayoutValueInlinePill(UIView *pill) {
 }
 @end
 
+#define kTEInlineKindIcons 100
+
+@interface TEIconInlineView : UIView {
+    UILabel *_posLabel;
+    UILabel *_stepTitleLabel;
+    UILabel *_stepValueLabel;
+    UILabel *_scaleTitleLabel;
+    UILabel *_scaleValueLabel;
+    UIView *_stepPill;
+    UIView *_scalePill;
+    UIButton *_stepMinusButton;
+    UIButton *_stepPlusButton;
+    UIButton *_scaleMinusButton;
+    UIButton *_scalePlusButton;
+}
+- (void)refresh;
+- (void)te_stepMinus:(UIButton *)sender;
+- (void)te_stepPlus:(UIButton *)sender;
+- (void)te_scaleMinus:(UIButton *)sender;
+- (void)te_scalePlus:(UIButton *)sender;
+- (void)te_arrowTapped:(UIButton *)sender;
+@end
+
+@implementation TEIconInlineView
+
+- (UIView *)te_makeValuePillMinusAction:(SEL)minusAction plusAction:(SEL)plusAction
+                            minusButton:(UIButton **)outMinus plusButton:(UIButton **)outPlus
+                             valueLabel:(UILabel **)outValue {
+    UIView *pill = [[UIView alloc] initWithFrame:CGRectZero];
+    pill.backgroundColor = [UIColor secondarySystemFillColor];
+    pill.layer.cornerRadius = 14.0;
+    pill.clipsToBounds = YES;
+
+    UIButton *minus = [UIButton buttonWithType:UIButtonTypeSystem];
+    minus.frame = CGRectMake(0.0, 0.0, 34.0, 28.0);
+    [minus setTitle:@"−" forState:UIControlStateNormal];
+    [minus setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+    minus.titleLabel.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightMedium];
+    [minus addTarget:self action:minusAction forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton *plus = [UIButton buttonWithType:UIButtonTypeSystem];
+    plus.frame = CGRectMake(74.0, 0.0, 34.0, 28.0);
+    [plus setTitle:@"+" forState:UIControlStateNormal];
+    [plus setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+    plus.titleLabel.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightMedium];
+    [plus addTarget:self action:plusAction forControlEvents:UIControlEventTouchUpInside];
+
+    UILabel *value = [TECreateInlineLabel([UIFont monospacedDigitSystemFontOfSize:15.0 weight:UIFontWeightSemibold],
+                                          [UIColor labelColor], NSTextAlignmentCenter) retain];
+    value.frame = CGRectMake(34.0, 0.0, 40.0, 28.0);
+    value.adjustsFontSizeToFitWidth = YES;
+    value.minimumScaleFactor = 0.7;
+    value.userInteractionEnabled = NO;
+
+    [pill addSubview:minus];
+    [pill addSubview:value];
+    [pill addSubview:plus];
+    if (outMinus) *outMinus = minus;
+    if (outPlus) *outPlus = plus;
+    if (outValue) *outValue = value;
+    return pill;
+}
+
+- (UIButton *)te_makeArrowButton:(NSString *)title tag:(NSInteger)tag {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.tag = tag;
+    b.backgroundColor = [UIColor secondarySystemFillColor];
+    b.layer.cornerRadius = 8.0;
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightMedium];
+    [b addTarget:self action:@selector(te_arrowTapped:) forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (id)init {
+    self = [super initWithFrame:CGRectZero];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        UIColor *primary = [UIColor labelColor];
+
+        _posLabel = [TECreateInlineLabel([UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold], primary, NSTextAlignmentLeft) retain];
+        _posLabel.text = @"图标显示位置";
+        _posLabel.adjustsFontSizeToFitWidth = YES;
+        _posLabel.minimumScaleFactor = 0.8;
+        _stepTitleLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium], primary, NSTextAlignmentLeft) retain];
+        _stepTitleLabel.text = @"位移";
+        _scaleTitleLabel = [TECreateInlineLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium], primary, NSTextAlignmentLeft) retain];
+        _scaleTitleLabel.text = @"图标缩放";
+        [self addSubview:_posLabel];
+        [self addSubview:_stepTitleLabel];
+        [self addSubview:_scaleTitleLabel];
+
+        UILabel *stepValue = nil;
+        _stepPill = [[self te_makeValuePillMinusAction:@selector(te_stepMinus:) plusAction:@selector(te_stepPlus:)
+                                           minusButton:&_stepMinusButton plusButton:&_stepPlusButton
+                                            valueLabel:&stepValue] retain];
+        _stepValueLabel = [stepValue retain];
+        UILabel *scaleValue = nil;
+        _scalePill = [[self te_makeValuePillMinusAction:@selector(te_scaleMinus:) plusAction:@selector(te_scalePlus:)
+                                            minusButton:&_scaleMinusButton plusButton:&_scalePlusButton
+                                             valueLabel:&scaleValue] retain];
+        _scaleValueLabel = [scaleValue retain];
+        [self addSubview:_stepPill];
+        [self addSubview:_scalePill];
+
+        NSArray<NSString *> *titles = @[@"←", @"→", @"↑", @"↓"];
+        for (NSInteger i = 0; i < 4; i++) {
+            UIButton *b = [self te_makeArrowButton:titles[(NSUInteger)i] tag:201 + i];
+            [self addSubview:b];
+        }
+        [self refresh];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [_posLabel release];
+    [_stepTitleLabel release];
+    [_stepValueLabel release];
+    [_scaleTitleLabel release];
+    [_scaleValueLabel release];
+    [_stepPill release];
+    [_scalePill release];
+    [super dealloc];
+}
+
+- (void)refresh {
+    double step = TEIconMoveStepPref();
+    double scale = TEIconScalePref();
+    _stepValueLabel.text = [NSString stringWithFormat:@"%.0fpt", step];
+    _scaleValueLabel.text = [NSString stringWithFormat:@"%.0f%%", scale];
+    _stepMinusButton.enabled = step > kTEPositionStepMin;
+    _stepPlusButton.enabled = step < kTEPositionStepMax;
+    _scaleMinusButton.enabled = scale > kTEIconScaleMin;
+    _scalePlusButton.enabled = scale < kTEIconScaleMax;
+    _stepMinusButton.alpha = _stepMinusButton.enabled ? 1.0 : 0.28;
+    _stepPlusButton.alpha = _stepPlusButton.enabled ? 1.0 : 0.28;
+    _scaleMinusButton.alpha = _scaleMinusButton.enabled ? 1.0 : 0.28;
+    _scalePlusButton.alpha = _scalePlusButton.enabled ? 1.0 : 0.28;
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    if (w < 160.0) return;
+    CGFloat left = 16.0;
+    CGFloat right = w - 16.0;
+
+    CGFloat stepTitleW = 38.0, stepPillW = 108.0, stepGap = 6.0;
+    CGFloat stepPillX = right - stepPillW;
+    CGFloat stepTitleX = stepPillX - stepGap - stepTitleW;
+    _stepTitleLabel.frame = CGRectMake(stepTitleX, 8.0, stepTitleW, 28.0);
+    _stepPill.frame = CGRectMake(stepPillX, 8.0, stepPillW, 28.0);
+    _posLabel.frame = CGRectMake(left, 6.0, MAX(40.0, stepTitleX - 6.0 - left), 30.0);
+
+    CGFloat gap = 6.0;
+    CGFloat bw = floor((right - left - gap * 3.0) / 4.0);
+    for (NSInteger i = 0; i < 4; i++) {
+        UIView *b = [self viewWithTag:201 + i];
+        b.frame = CGRectMake(left + i * (bw + gap), 45.0, bw, 32.0);
+    }
+
+    CGFloat scaleTitleW = 64.0, valPillW = 108.0;
+    _scaleTitleLabel.frame = CGRectMake(left, 86.0, scaleTitleW, 28.0);
+    _scalePill.frame = CGRectMake(right - valPillW, 86.0, valPillW, 28.0);
+
+    TELayoutValueInlinePill(_stepPill);
+    TELayoutValueInlinePill(_scalePill);
+}
+
+- (void)te_stepMinus:(UIButton *)sender { (void)sender; TEPrefsChangeIconMoveStep(-1.0); TEPostOverlayPrefsChanged(); TERefreshInlineViewsFromView(self); }
+- (void)te_stepPlus:(UIButton *)sender { (void)sender; TEPrefsChangeIconMoveStep(1.0); TEPostOverlayPrefsChanged(); TERefreshInlineViewsFromView(self); }
+- (void)te_scaleMinus:(UIButton *)sender { (void)sender; TEPrefsChangeIconScale(-kTEIconScaleStep); TEPostOverlayPrefsChanged(); TERefreshInlineViewsFromView(self); }
+- (void)te_scalePlus:(UIButton *)sender { (void)sender; TEPrefsChangeIconScale(kTEIconScaleStep); TEPostOverlayPrefsChanged(); TERefreshInlineViewsFromView(self); }
+
+- (void)te_arrowTapped:(UIButton *)sender {
+    CGFloat step = (CGFloat)TEIconMoveStepPref();
+    switch (sender.tag) {
+        case 201: TEPrefsChangeIconOffset(-step, 0.0); break;
+        case 202: TEPrefsChangeIconOffset(step, 0.0); break;
+        case 203: TEPrefsChangeIconOffset(0.0, -step); break;
+        case 204: TEPrefsChangeIconOffset(0.0, step); break;
+        default: break;
+    }
+    TEPostOverlayPrefsChanged();
+    TERefreshInlineViewsFromView(self);
+}
+@end
+
 static int TEPrefsInlineKindForKey(NSString *key) {
     if (![key isKindOfClass:[NSString class]]) return -1;
     if ([key isEqualToString:@"te_netStyleInline"] || [key isEqualToString:@"te_netPrefixInline"]) return (int)TEStatusOverlayKindNetwork;
     if ([key isEqualToString:@"te_battStyleInline"] || [key isEqualToString:@"te_battPrefixInline"]) return (int)TEStatusOverlayKindBattery;
     if ([key isEqualToString:@"te_chargeStyleInline"] || [key isEqualToString:@"te_chargePrefixInline"]) return (int)TEStatusOverlayKindCharge;
     if ([key isEqualToString:@"te_timeStyleInline"]) return (int)TEStatusOverlayKindTime;
+    if ([key isEqualToString:@"te_iconStyleInline"]) return kTEInlineKindIcons;
     return -1;
 }
 
@@ -3732,7 +3984,9 @@ static void TEPrefsAttachInlineViewToCell(UITableViewCell *cell, NSString *key) 
         // cell 会被表格复用：同一个内嵌槽位换到别的功能组（如网速行→电池行）时，
         // 必须按新的 kind 重建，否则按钮会改错偏好项。
         BOOL sameKind = NO;
-        if (isStyle && [v isKindOfClass:[TEOverlayInlineView class]]) {
+        if (kindInt == kTEInlineKindIcons) {
+            sameKind = [v isKindOfClass:[TEIconInlineView class]];
+        } else if (isStyle && [v isKindOfClass:[TEOverlayInlineView class]]) {
             sameKind = ([(TEOverlayInlineView *)v kind] == kind);
         } else if (!isStyle && [v isKindOfClass:[TEOverlayPrefixInlineView class]]) {
             sameKind = ([(TEOverlayPrefixInlineView *)v kind] == kind);
@@ -3743,7 +3997,9 @@ static void TEPrefsAttachInlineViewToCell(UITableViewCell *cell, NSString *key) 
         }
     }
     if (!v) {
-        if (isStyle) {
+        if (kindInt == kTEInlineKindIcons) {
+            v = [[TEIconInlineView alloc] init];
+        } else if (isStyle) {
             v = [[TEOverlayInlineView alloc] initWithKind:kind];
         } else {
             v = [[TEOverlayPrefixInlineView alloc] initWithKind:kind];
@@ -3754,7 +4010,8 @@ static void TEPrefsAttachInlineViewToCell(UITableViewCell *cell, NSString *key) 
         [cell.contentView addSubview:v];
         [v release];
     } else {
-        if (isStyle) [(TEOverlayInlineView *)v refresh];
+        if ([v isKindOfClass:[TEIconInlineView class]]) [(TEIconInlineView *)v refresh];
+        else if (isStyle) [(TEOverlayInlineView *)v refresh];
         else [(TEOverlayPrefixInlineView *)v refresh];
     }
     v.frame = cell.contentView.bounds;
@@ -3767,6 +4024,7 @@ static void TERefreshInlineViewsFromView(UIView *view) {
     for (UITableViewCell *cell in ((UITableView *)root).visibleCells) {
         UIView *sv = [cell.contentView viewWithTag:8801];
         if ([sv isKindOfClass:[TEOverlayInlineView class]]) [(TEOverlayInlineView *)sv refresh];
+        else if ([sv isKindOfClass:[TEIconInlineView class]]) [(TEIconInlineView *)sv refresh];
         UIView *pv = [cell.contentView viewWithTag:8802];
         if ([pv isKindOfClass:[TEOverlayPrefixInlineView class]]) [(TEOverlayPrefixInlineView *)pv refresh];
     }
@@ -4255,10 +4513,15 @@ static void TEPrefsRefreshOverlaySettingsUI(id controller) {
 static UIView *gTEOverlayContentView = nil;
 static UIView *gTEOverlayHostView = nil; // 当前挂载的原生状态栏前景视图（不持有）
 static UIView *gTEGraceWrapView = nil; // 过渡期挂到 SBAppSwitcherPageView 顶部的包装视图
+static UIImageView *gTECoverMirrorView = nil;
 static void TECreateOverlayContentIfNeeded(void);
 static void TEEnsureOverlayContentAndHost(void);
 static UILabel *gTENetOverlayLabel = nil;
 static UILabel *gTEBatteryOverlayLabel = nil;
+static UILabel *gTEBatteryPercentLabel = nil;
+static UIView *gTEBatteryNativeItemView = nil;
+static int gTEBatteryPercentValue = -1;
+static BOOL gTEBatteryPercentEnabled = YES;
 static UILabel *gTEChargeOverlayLabel = nil;
 static UIView *gTETimeOverlayContainer = nil;
 static UILabel *gTETimeBigLabel = nil;
@@ -4286,6 +4549,7 @@ static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics);
 static void TERefreshOverlayVisibilityAndStyle(void);
 static void TEScanNativeClockViews(void);
 static void TEDiagLog(NSString *fmt, ...);
+static void TEIconDiag3(NSString *fmt, ...);
 static void TEApplyNativeClockHiding(BOOL hide);
 static UIWindowScene *TEActiveOverlayWindowScene(void);
 static CGSize TEOverlayScreenSize(void);
@@ -4978,6 +5242,44 @@ static TEBatteryMetrics TEGetBatteryMetrics(void) {
     } else {
         m.charging = m.externalConnected && gotCurrent && currentMA > 20.0;
     }
+
+    double curCap = -1.0, maxCap = -1.0;
+    id curObj = dict[@"CurrentCapacity"];
+    if (![curObj isKindOfClass:[NSNumber class]]) curObj = batteryData[@"CurrentCapacity"];
+    id maxObj = dict[@"MaxCapacity"];
+    if (![maxObj isKindOfClass:[NSNumber class]]) maxObj = batteryData[@"MaxCapacity"];
+    if ([curObj isKindOfClass:[NSNumber class]] && [maxObj isKindOfClass:[NSNumber class]]) {
+        curCap = [curObj doubleValue];
+        maxCap = [maxObj doubleValue];
+    }
+    if (curCap < 0.0) {
+        id rawCur = dict[@"AppleRawCurrentCapacity"];
+        id rawMax = dict[@"AppleRawMaxCapacity"];
+        if ([rawCur isKindOfClass:[NSNumber class]] && [rawMax isKindOfClass:[NSNumber class]]) {
+            curCap = [rawCur doubleValue];
+            maxCap = [rawMax doubleValue];
+        }
+    }
+    static int sBattDiagOnce = 0;
+    if (sBattDiagOnce < 3) {
+        sBattDiagOnce++;
+        TEIconDiag3(@"batt cur=%@ max=%@ rawcur=%@ rawmax=%@ nom=%@ keys=%lu",
+                    dict[@"CurrentCapacity"], dict[@"MaxCapacity"], dict[@"AppleRawCurrentCapacity"],
+                    dict[@"AppleRawMaxCapacity"], dict[@"NominalChargeCapacity"], (unsigned long)dict.count);
+    }
+    if (curCap >= 0.0) {
+        double pct = -1.0;
+        if (maxCap > 0.0) {
+            pct = curCap / maxCap * 100.0;
+            if (pct > 105.0 && curCap <= 100.0) pct = curCap;
+        } else if (curCap <= 100.0) {
+            pct = curCap;
+        }
+        if (pct >= 0.0 && pct <= 105.0) {
+            m.hasPercent = YES;
+            m.percent = MIN(100.0, MAX(0.0, pct));
+        }
+    }
     return m;
 }
 
@@ -5361,6 +5663,8 @@ static UIView *gTESysIconBarView = nil;
 static UIImageView *gTESysIconBarImageViews[8] = {0};
 static uint32_t gTESysIconBarRenderedMask = 0xFFFFFFFFu;
 static UIColor *gTESysIconBarTintColor = nil;
+static CGFloat gTESysIconBarRenderedScale = 100.0;
+static CGPoint gTESysIconBarRenderedOffset = {0.0, 0.0};
 
 static NSString *TESysIconFileNameForKind(TESysIconKind kind) {
     switch (kind) {
@@ -5436,12 +5740,67 @@ static uint32_t TESysIconReadShowMask(void) {
     return mask;
 }
 
+static void TEIconDiag3(NSString *fmt, ...) {
+    static int sCount = 0;
+    if (sCount > 400 || !fmt) return;
+    sCount++;
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *line = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    NSString *full = [NSString stringWithFormat:@"[%d] %@\n", sCount, line ?: @""];
+    [line release];
+    const char *utf8 = [full UTF8String];
+    FILE *fp = fopen("/var/mobile/Library/Preferences/te_icon_diag3.log", "a");
+    if (fp) { fputs(utf8, fp); fclose(fp); }
+    else {
+        fp = fopen("/private/var/mobile/Library/Preferences/te_icon_diag3.log", "a");
+        if (fp) { fputs(utf8, fp); fclose(fp); }
+    }
+}
+
+static BOOL TESysIconBluetoothIsOn(BOOL *outKnown) {
+    if (outKnown) *outKnown = NO;
+    Class cls = objc_getClass("BluetoothManager");
+    if (!cls) return NO;
+    id inst = nil;
+    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+    if ([(id)cls respondsToSelector:sharedSel]) {
+        inst = ((id (*)(id, SEL))objc_msgSend)((id)cls, sharedSel);
+    }
+    if (!inst) return NO;
+    SEL poweredSel = NSSelectorFromString(@"powered");
+    if ([inst respondsToSelector:poweredSel]) {
+        if (outKnown) *outKnown = YES;
+        return ((BOOL (*)(id, SEL))objc_msgSend)(inst, poweredSel);
+    }
+    return NO;
+}
+
 static void TESysIconSyncPrefs(void) {
     gTESysIconShowMask = TESysIconReadShowMask();
+    BOOL btKnown = NO;
+    BOOL btOn = TESysIconBluetoothIsOn(&btKnown);
+    uint32_t btBit = (1u << (TESysIconKindBluetooth - 1));
+    if (btKnown) {
+        if (btOn) gTESysIconActiveMask |= btBit;
+        else gTESysIconActiveMask &= ~btBit;
+    }
+    static int sLastBT = -1;
+    int curBT = btKnown ? (btOn ? 1 : 0) : -1;
+    if (curBT != sLastBT) {
+        sLastBT = curBT;
+        TEIconDiag3(@"BT sync known=%d on=%d cls=%d", btKnown ? 1 : 0, btOn ? 1 : 0, objc_getClass("BluetoothManager") ? 1 : 0);
+    }
 }
 
 static void TESysIconRecordActive(TESysIconKind kind, BOOL active) {
     if (kind <= TESysIconKindNone || kind > kTESysIconKindCount) return;
+    if (kind == TESysIconKindBluetooth) {
+        BOOL btKnown = NO;
+        BOOL btOn = TESysIconBluetoothIsOn(&btKnown);
+        if (btKnown) active = btOn;
+    }
     uint32_t bit = (1u << (kind - 1));
     if (active) {
         gTESysIconActiveMask |= bit;
@@ -5605,8 +5964,11 @@ static CGFloat TESysIconNativeRightItemsMinX(UIView *contentView, CGFloat screen
 static void TESysIconRenderBar(UIColor *color) {
     if (!gTESysIconBarView) return;
     uint32_t mask = TESysIconVisibleMask();
-    const CGFloat iconH = 13.0;
-    const CGFloat gap = 3.0;
+    double scalePref = TEIconScalePref();
+    CGFloat scale = (CGFloat)(scalePref / 100.0);
+    const CGFloat iconH = MAX(4.0, round(13.0 * scale));
+    const CGFloat gap = MAX(1.0, round(3.0 * scale));
+    CGPoint iconOffset = TEIconOffsetPref();
     CGFloat widths[8] = {0};
     CGFloat totalW = 0.0;
     int count = 0;
@@ -5626,6 +5988,8 @@ static void TESysIconRenderBar(UIColor *color) {
         }
         gTESysIconBarView.hidden = YES;
         gTESysIconBarRenderedMask = mask;
+        gTESysIconBarRenderedScale = scalePref;
+        gTESysIconBarRenderedOffset = iconOffset;
         if (gTESysIconBarTintColor != color) {
             [gTESysIconBarTintColor release];
             gTESysIconBarTintColor = [color copy];
@@ -5634,8 +5998,8 @@ static void TESysIconRenderBar(UIColor *color) {
     }
 
     CGSize screen = TEOverlayScreenSize();
-    // 状态栏图标行内垂直居中（与原生 WiFi/电池/自定义时间同一行）
-    CGFloat originY = 14.0;
+    // 状态栏图标行内垂直居中（与原生 WiFi/电池/自定义时间同一行），缩放时保持中线不变
+    const CGFloat centerY = 20.5;
     // 靠原生右侧图标（WiFi/电池/信号）左边紧邻排列，避免重叠；找不到时回退到右侧固定留白
     CGFloat rightEdge = screen.width - 96.0;
     if (gTEOverlayHostView) {
@@ -5643,8 +6007,15 @@ static void TESysIconRenderBar(UIColor *color) {
         if (nativeMinX < rightEdge) rightEdge = nativeMinX - 4.0;
     }
     const CGFloat barH = iconH + 2.0;
-    CGFloat originX = MAX(2.0, rightEdge - totalW);
+    CGFloat originX = MAX(2.0, rightEdge - totalW + iconOffset.x);
+    CGFloat originY = centerY - barH * 0.5 + iconOffset.y;
     gTESysIconBarView.frame = CGRectMake(originX, originY, totalW, barH);
+    static CGFloat sLogScale = -1.0; static CGPoint sLogOff = {-999.0, -999.0};
+    if (scalePref != sLogScale || !CGPointEqualToPoint(iconOffset, sLogOff)) {
+        sLogScale = scalePref; sLogOff = iconOffset;
+        TEIconDiag3(@"icon bar scale=%.0f off=(%.0f,%.0f) iconH=%.1f rightEdge=%.1f origin=(%.1f,%.1f) totalW=%.1f",
+                    scalePref, iconOffset.x, iconOffset.y, iconH, rightEdge, originX, originY, totalW);
+    }
 
     CGFloat cursor = 0.0;
     for (int k = 1; k <= kTESysIconKindCount; k++) {
@@ -5667,6 +6038,8 @@ static void TESysIconRenderBar(UIColor *color) {
     }
     gTESysIconBarView.hidden = NO;
     gTESysIconBarRenderedMask = mask;
+    gTESysIconBarRenderedScale = scalePref;
+    gTESysIconBarRenderedOffset = iconOffset;
     if (gTESysIconBarTintColor != color) {
         [gTESysIconBarTintColor release];
         gTESysIconBarTintColor = [color copy];
@@ -5731,6 +6104,16 @@ static void TECreateOverlayContentIfNeeded(void) {
     }
     gTESysIconBarRenderedMask = 0xFFFFFFFFu;
     [gTEOverlayContentView addSubview:gTESysIconBarView];
+
+    gTEBatteryPercentLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    gTEBatteryPercentLabel.backgroundColor = [UIColor clearColor];
+    gTEBatteryPercentLabel.textAlignment = NSTextAlignmentCenter;
+    gTEBatteryPercentLabel.numberOfLines = 1;
+    gTEBatteryPercentLabel.adjustsFontSizeToFitWidth = YES;
+    gTEBatteryPercentLabel.minimumScaleFactor = 0.5;
+    gTEBatteryPercentLabel.userInteractionEnabled = NO;
+    gTEBatteryPercentLabel.hidden = YES;
+    [gTEOverlayContentView addSubview:gTEBatteryPercentLabel];
 }
 
 static UIView *TEFindForegroundViewInStatusBar(UIView *v, NSInteger depth) {
@@ -5984,6 +6367,7 @@ static void TEReloadOverlayFeatureFlags(void) {
     gTEBatteryFeatureEnabled = TEPrefBool(kBatteryInfoEnabledKey, YES);
     gTEChargeFeatureEnabled = TEPrefBool(kChargePowerEnabledKey, YES);
     gTETimeFeatureEnabled = TEPrefBool(kTimeOverlayEnabledKey, YES);
+    gTEBatteryPercentEnabled = TEPrefBool(kBatteryPercent16Key, YES);
     gTENetShowLockCached = TEPrefBool(kNetSpeedShowOnLockKey, YES);
     gTEBatteryShowLockCached = TEPrefBool(kBatteryInfoShowOnLockKey, YES);
     gTEChargeShowLockCached = TEPrefBool(kChargePowerShowOnLockKey, YES);
@@ -6152,12 +6536,133 @@ static void TERenderTimeLabels(CGPoint origin, UIColor *color, UIColor *shadow, 
     TEApplyOverlayLabelStyle(gTETimeLunarLabel, color, shadow, offset);
 }
 
+static UIColor *TEContrastColorForOverlay(UIColor *color) {
+    CGFloat r = 1.0, g = 1.0, b = 1.0, a = 1.0;
+    if (![color isKindOfClass:[UIColor class]] || ![color getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 1.0;
+        if ([color isKindOfClass:[UIColor class]] && [color getWhite:&w alpha:&a]) {
+            r = g = b = w;
+        } else {
+            r = g = b = 1.0;
+        }
+    }
+    CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return (lum > 0.55) ? [UIColor blackColor] : [UIColor whiteColor];
+}
+
+static UIView *TEFindNativeBatteryItemView(void) {
+    UIView *host = gTEOverlayHostView ?: gTEOverlayContentView.superview;
+    if (!host) return nil;
+    UIView *modern = nil;
+    UIView *p = host;
+    for (int i = 0; i < 8 && p; i++) {
+        NSString *pc = NSStringFromClass([p class]) ?: @"";
+        if ([pc rangeOfString:@"UIStatusBar_Modern"].location != NSNotFound) { modern = p; break; }
+        p = p.superview;
+    }
+    if (!modern) modern = host;
+
+    if (gTEBatteryNativeItemView && gTEBatteryNativeItemView.window &&
+        [gTEBatteryNativeItemView isDescendantOfView:modern] &&
+        TEViewVisibleForStatusBar(gTEBatteryNativeItemView)) {
+        return gTEBatteryNativeItemView;
+    }
+
+    UIView *best = nil;
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:modern];
+    NSUInteger head = 0;
+    NSUInteger scanned = 0;
+    NSMutableString *diagViews = [NSMutableString string];
+    int scanSeq = 0;
+    static int sScanLogs = 0;
+    while (head < queue.count && scanned < 500) {
+        UIView *v = queue[head++];
+        scanned++;
+        if (v == gTEOverlayContentView || v == gTECoverMirrorView) continue;
+        if ([v isDescendantOfView:gTEOverlayContentView]) continue;
+        for (UIView *sub in v.subviews) [queue addObject:sub];
+        NSString *cls = NSStringFromClass([v class]) ?: @"";
+        if ([cls rangeOfString:@"Battery"].location == NSNotFound) continue;
+        if ([cls rangeOfString:@"Charging"].location != NSNotFound) continue;
+        if (sScanLogs < 6 && diagViews.length < 900) {
+            CGRect dr = [v convertRect:v.bounds toView:modern];
+            [diagViews appendFormat:@"%@(%.1f,%.1f,%.1fx%.1f vis=%d) ", cls, dr.origin.x, dr.origin.y, dr.size.width, dr.size.height, TEViewVisibleForStatusBar(v) ? 1 : 0];
+        }
+        CGRect r = [v convertRect:v.bounds toView:modern];
+        if (r.size.width < 12.0 || r.size.width > 60.0) continue;
+        if (r.size.height < 6.0 || r.size.height > 30.0) continue;
+        if (!TEViewVisibleForStatusBar(v)) continue;
+        if ([cls rangeOfString:@"BatteryItemView"].location != NSNotFound) {
+            best = v;
+            break;
+        }
+        if (!best) best = v;
+    }
+    if (sScanLogs < 6) {
+        sScanLogs++;
+        TEIconDiag3(@"batt scan host=%@ modern=%@ best=%@ views=[%@]",
+                    NSStringFromClass([host class]), NSStringFromClass([modern class]),
+                    best ? NSStringFromClass([best class]) : @"nil", diagViews);
+    }
+    (void)scanSeq;
+    if (best && best != gTEBatteryNativeItemView) {
+        [gTEBatteryNativeItemView release];
+        gTEBatteryNativeItemView = [best retain];
+    } else if (!best && gTEBatteryNativeItemView) {
+        [gTEBatteryNativeItemView release];
+        gTEBatteryNativeItemView = nil;
+    }
+    return gTEBatteryNativeItemView;
+}
+
+static void TERenderBatteryPercentOverlay(UIColor *statusColor) {
+    if (!gTEBatteryPercentLabel) return;
+    if (!gTEBatteryPercentEnabled || gTEBatteryPercentValue < 0) {
+        gTEBatteryPercentLabel.hidden = YES;
+        return;
+    }
+    UIView *item = TEFindNativeBatteryItemView();
+    if (!item) {
+        gTEBatteryPercentLabel.hidden = YES;
+        return;
+    }
+    CGRect r = [item convertRect:item.bounds toView:gTEOverlayContentView];
+    if (r.size.width < 10.0 || r.size.height < 6.0) {
+        gTEBatteryPercentLabel.hidden = YES;
+        return;
+    }
+    // 电池图标右侧有正极小凸起，数字主体居中在左侧电池体内
+    CGFloat nubW = MAX(2.0, round(r.size.height * 0.26));
+    CGFloat bodyW = MAX(6.0, r.size.width - nubW);
+    CGFloat fontSize = MIN(15.0, MAX(8.0, round(r.size.height * 0.92)));
+    UIFont *font = [UIFont monospacedDigitSystemFontOfSize:fontSize weight:UIFontWeightBold];
+    NSString *text = [NSString stringWithFormat:@"%d", gTEBatteryPercentValue];
+    gTEBatteryPercentLabel.font = font;
+    if (![gTEBatteryPercentLabel.text isEqualToString:text]) gTEBatteryPercentLabel.text = text;
+    UIColor *txtColor = TEContrastColorForOverlay(statusColor);
+    TEApplyOverlayLabelStyle(gTEBatteryPercentLabel, txtColor, nil, CGSizeZero);
+    CGSize fit = [text sizeWithAttributes:@{NSFontAttributeName: font}];
+    CGFloat textW = MIN(MAX(4.0, fit.width), MAX(4.0, bodyW - 1.0));
+    CGFloat textH = MIN(MAX(4.0, fit.height), r.size.height);
+    gTEBatteryPercentLabel.frame = CGRectMake(r.origin.x + (bodyW - textW) * 0.5,
+                                              r.origin.y + (r.size.height - textH) * 0.5 - 0.5,
+                                              textW, textH);
+    gTEBatteryPercentLabel.hidden = NO;
+}
+
 static void TEUpdateAllOverlayLabels(TEBatteryMetrics metrics) {
     TEEnsureOverlayContentAndHost();
     if (!gTEOverlayContentView) return;
 
     BOOL plugged = (metrics.charging || metrics.externalConnected);
     gTEPluggedCached = plugged;
+    if (gTEBatteryPercentEnabled && metrics.hasPercent) {
+        gTEBatteryPercentValue = (int)lround(metrics.percent);
+        if (gTEBatteryPercentValue < 0) gTEBatteryPercentValue = 0;
+        if (gTEBatteryPercentValue > 100) gTEBatteryPercentValue = 100;
+    } else {
+        gTEBatteryPercentValue = -1;
+    }
 
     UIColor *color = nil, *shadow = nil;
     CGSize offset = CGSizeZero;
@@ -6210,8 +6715,12 @@ static void TERefreshOverlayVisibilityAndStyle(void) {
 
     uint32_t sysVisibleMask = TESysIconVisibleMask();
     if (gTESysIconBarView) {
+        double curScale = TEIconScalePref();
+        CGPoint curOff = TEIconOffsetPref();
         if (sysVisibleMask != gTESysIconBarRenderedMask ||
-            !gTESysIconBarTintColor || ![gTESysIconBarTintColor isEqual:color]) {
+            !gTESysIconBarTintColor || ![gTESysIconBarTintColor isEqual:color] ||
+            curScale != gTESysIconBarRenderedScale ||
+            !CGPointEqualToPoint(curOff, gTESysIconBarRenderedOffset)) {
             TESysIconRenderBar(color);
         }
     }
@@ -6233,7 +6742,10 @@ static void TERefreshOverlayVisibilityAndStyle(void) {
     if (gTETimeOverlayContainer) gTETimeOverlayContainer.hidden = !timeAllowed;
     if (gTESysIconBarView) gTESysIconBarView.hidden = !sysAllowed;
 
-    BOOL showAny = (timeAllowed || netAllowed || batAllowed || chgAllowed || sysAllowed);
+    TERenderBatteryPercentOverlay(color);
+    BOOL pctAllowed = gTEBatteryPercentEnabled && gTEBatteryPercentLabel && !gTEBatteryPercentLabel.hidden;
+
+    BOOL showAny = (timeAllowed || netAllowed || batAllowed || chgAllowed || sysAllowed || pctAllowed);
 
     // 内容容器直接挂在原生状态栏的 _UIStatusBarForegroundView 内：
     // 系统隐藏状态栏时会把 UIStatusBar_Modern 根视图 alpha 淡到 0（App 上滑/滚动隐藏、
@@ -6636,7 +7148,6 @@ static void TEForceSwitcherStatusBarVisibleDuringCC(void) {
 }
 
 
-static UIImageView *gTECoverMirrorView = nil;
 
 // v2.7.56: 通知中心自己的状态栏里常驻一份内容镜像（随 CoverSheet 窗口存在而存在，整段通知中心期间不移除、不重建）：
 //  - 下拉途中系统显示 CoverSheet 自己那套状态栏 → 镜像跟着滑下来；
@@ -6682,7 +7193,7 @@ static void TERefreshCoverMirror(void) {
     UIColor *mColor = nil, *mShadow = nil;
     CGSize mOff = CGSizeZero;
     TEOverlayCurrentStyle(&mColor, &mShadow, &mOff);
-    NSString *key = [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%@|%@|%d%d%d%d|%@",
+    NSString *key = [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%@|%@|%d%d%d%d|%@|%@|%d",
                      gTENetOverlayLabel.text ?: @"",
                      gTEBatteryOverlayLabel.text ?: @"",
                      gTEChargeOverlayLabel.text ?: @"",
@@ -6694,12 +7205,15 @@ static void TERefreshCoverMirror(void) {
                      gTEBatteryOverlayLabel.hidden ? 1 : 0,
                      gTEChargeOverlayLabel.hidden ? 1 : 0,
                      gTETimeOverlayContainer.hidden ? 1 : 0,
-                     mColor ? [mColor description] : @"nil"];
+                     mColor ? [mColor description] : @"nil",
+                     gTEBatteryPercentLabel.text ?: @"",
+                     gTEBatteryPercentLabel.hidden ? 1 : 0];
     static NSString *sLastMirrorKey = nil;
     BOOL needRender = (!gTECoverMirrorView.image || !sLastMirrorKey || ![key isEqualToString:sLastMirrorKey]);
     if (needRender) {
         // 镜像始终按白色渲染（通知中心模糊背景上用白字），渲染完恢复主视图当前颜色
         for (UILabel *ml in @[gTENetOverlayLabel ?: (id)[NSNull null], gTEBatteryOverlayLabel ?: (id)[NSNull null], gTEChargeOverlayLabel ?: (id)[NSNull null], gTETimeBigLabel ?: (id)[NSNull null], gTETimeWeekLabel ?: (id)[NSNull null], gTETimeDateLabel ?: (id)[NSNull null], gTETimeLunarLabel ?: (id)[NSNull null]]) { if ([ml isKindOfClass:[UILabel class]]) TEApplyOverlayLabelStyle((UILabel *)ml, [UIColor whiteColor], nil, CGSizeZero); }
+        if (gTEBatteryPercentLabel) TEApplyOverlayLabelStyle(gTEBatteryPercentLabel, TEContrastColorForOverlay([UIColor whiteColor]), nil, CGSizeZero);
         [sLastMirrorKey release];
         sLastMirrorKey = [key copy];
         UIView *cv = gTEOverlayContentView;
@@ -6715,6 +7229,7 @@ static void TERefreshCoverMirror(void) {
             cv.hidden = wasHidden;
             gTECoverMirrorView.image = img;
             for (UILabel *ml in @[gTENetOverlayLabel ?: (id)[NSNull null], gTEBatteryOverlayLabel ?: (id)[NSNull null], gTEChargeOverlayLabel ?: (id)[NSNull null], gTETimeBigLabel ?: (id)[NSNull null], gTETimeWeekLabel ?: (id)[NSNull null], gTETimeDateLabel ?: (id)[NSNull null], gTETimeLunarLabel ?: (id)[NSNull null]]) { if ([ml isKindOfClass:[UILabel class]]) TEApplyOverlayLabelStyle((UILabel *)ml, mColor, mShadow, mOff); }
+            if (gTEBatteryPercentLabel) TEApplyOverlayLabelStyle(gTEBatteryPercentLabel, TEContrastColorForOverlay(mColor), nil, CGSizeZero);
         }
     }
 }
@@ -6758,7 +7273,7 @@ static void TEOverlayTick(void) {
         gTENetDownBytesPerSec = 0.0;
     }
 
-    BOOL needBattery = gTEBatteryFeatureEnabled || gTEChargeFeatureEnabled;
+    BOOL needBattery = gTEBatteryFeatureEnabled || gTEChargeFeatureEnabled || gTEBatteryPercentEnabled;
     TEBatteryMetrics metrics;
     memset(&metrics, 0, sizeof(metrics));
     if (needBattery) metrics = TEGetBatteryMetrics();
