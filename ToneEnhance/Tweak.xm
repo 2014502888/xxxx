@@ -4007,6 +4007,12 @@ static id TEPrefsSpecifierPropertyValue(id spec, NSString *key) {
 
 #pragma mark - 设置页二级分类控制器（v2.8.7）
 
+static void TEPrefsDiagLog(NSString *line) {
+    if (!line) return;
+    FILE *fp = fopen("/var/mobile/Library/Caches/te_prefs_diag.log", "a");
+    if (!fp) fp = fopen("/private/var/mobile/Library/Caches/te_prefs_diag.log", "a");
+    if (fp) { fputs([[line stringByAppendingString:@"\n"] UTF8String], fp); fclose(fp); }
+}
 static id TEPrefsCreateSpecifier(NSString *label, id target, SEL setSel, SEL getSel, Class detail, NSInteger cellType) {
     Class specCls = objc_getClass("PSSpecifier");
     if (!specCls) return nil;
@@ -4166,6 +4172,7 @@ static NSArray *TEPrefsBuildIconsPageSpecs(id target) {
 
 static id TEPrefsPageSpecifiersHook(id self, SEL _cmd) {
     (void)_cmd;
+    TEPrefsDiagLog([NSString stringWithFormat:@"page seed cls=%@", NSStringFromClass([self class])]);
     Class psListCls = objc_getClass("PSListController");
     Ivar specsIvar = psListCls ? class_getInstanceVariable(psListCls, "_specifiers") : NULL;
     if (specsIvar) {
@@ -4173,6 +4180,7 @@ static id TEPrefsPageSpecifiersHook(id self, SEL _cmd) {
         if ([old isKindOfClass:[NSArray class]] && [(NSArray *)old count] > 0) return old;
     }
     NSString *clsName = NSStringFromClass([self class]) ?: @"";
+    TEPrefsDiagLog([NSString stringWithFormat:@"page build cls=%@", clsName]);
     NSString *title = nil;
     NSArray *specs = nil;
     if ([clsName isEqualToString:@"TEPrefsSystemPageController"]) {
@@ -4220,11 +4228,13 @@ static Class TEPrefsRegisterPageClass(const char *name) {
 }
 
 static void TEPrefsEnsurePageControllers(void) {
-    TEPrefsRegisterPageClass("TEPrefsSystemPageController");
+    Class sup = objc_getClass("PSListController");
+    Class c1 = TEPrefsRegisterPageClass("TEPrefsSystemPageController");
     TEPrefsRegisterPageClass("TEPrefsStatusRootController");
     TEPrefsRegisterPageClass("TEPrefsTimeNetController");
     TEPrefsRegisterPageClass("TEPrefsBatteryPageController");
     TEPrefsRegisterPageClass("TEPrefsIconsPageController");
+    TEPrefsDiagLog([NSString stringWithFormat:@"ensure sup=%p c1=%p", sup, c1]);
 }
 static id TEPrefsCellSpecifier(id cell) {
     if (!cell) return nil;
