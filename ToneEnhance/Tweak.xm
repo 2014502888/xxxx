@@ -4896,6 +4896,7 @@ static UILabel *gTEBatteryPercentLabel = nil;
 static UIView *gTEBatteryNativeItemView = nil;
 static int gTEBatteryPercentValue = -1;
 static BOOL gTEBatteryPercentEnabled = YES;
+static BOOL gTEBatteryNativePercentHooked = NO;
 static UILabel *gTEChargeOverlayLabel = nil;
 static UIView *gTETimeOverlayContainer = nil;
 static UILabel *gTETimeBigLabel = nil;
@@ -6925,13 +6926,59 @@ static void TEEnsureOverlayContentAndHost(void) {
     TEAttachOverlayContentToStatusBarHost();
 }
 
+static void TEBatteryViewSetShowsPercentageHook(id self, SEL _cmd, BOOL shows) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, gTEBatteryPercentEnabled ? YES : shows);
+}
+
+static void TEBatteryViewSetInlineChargingHook(id self, SEL _cmd, BOOL shows) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (orig) ((void (*)(id, SEL, BOOL))orig)(self, _cmd, gTEBatteryPercentEnabled ? NO : shows);
+}
+
+static void TEInstallBatteryViewPercentHooks(void) {
+    Class cls = objc_getClass("_UIBatteryView");
+    if (!cls) return;
+    BOOL ok = TEHookClassSelector("_UIBatteryView", "setShowsPercentage:", (IMP)TEBatteryViewSetShowsPercentageHook);
+    if (ok) gTEBatteryNativePercentHooked = YES;
+    TEHookClassSelector("_UIBatteryView", "setShowsInlineChargingIndicator:", (IMP)TEBatteryViewSetInlineChargingHook);
+}
+
+static void TEApplyNativeBatteryPercentToViews(void) {
+    if (!gTEBatteryNativePercentHooked) return;
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        if (!w || w.hidden || w.alpha <= 0.01) continue;
+        NSMutableArray *queue = [NSMutableArray arrayWithObject:w];
+        NSUInteger head = 0, scanned = 0;
+        while (head < queue.count && scanned < 3000) {
+            UIView *v = queue[head++];
+            scanned++;
+            for (UIView *sub in v.subviews) [queue addObject:sub];
+            NSString *cls = NSStringFromClass([v class]) ?: @"";
+            if (![cls isEqualToString:@"_UIBatteryView"]) continue;
+            SEL s1 = NSSelectorFromString(@"setShowsPercentage:");
+            if ([v respondsToSelector:s1]) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(v, s1, gTEBatteryPercentEnabled ? YES : NO);
+            }
+            SEL s2 = NSSelectorFromString(@"setShowsInlineChargingIndicator:");
+            if ([v respondsToSelector:s2]) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(v, s2, gTEBatteryPercentEnabled ? NO : YES);
+            }
+        }
+    }
+}
+
 static void TEReloadOverlayFeatureFlags(void) {
     TEMigrateOverlayPrefsIfNeeded();
     gTENetFeatureEnabled = TEPrefBool(kNetSpeedEnabledKey, YES);
     gTEBatteryFeatureEnabled = TEPrefBool(kBatteryInfoEnabledKey, YES);
     gTEChargeFeatureEnabled = TEPrefBool(kChargePowerEnabledKey, YES);
     gTETimeFeatureEnabled = TEPrefBool(kTimeOverlayEnabledKey, YES);
-    gTEBatteryPercentEnabled = TEPrefBool(kBatteryPercent16Key, YES);
+    BOOL newPct = TEPrefBool(kBatteryPercent16Key, YES);
+    if (newPct != gTEBatteryPercentEnabled) {
+        gTEBatteryPercentEnabled = newPct;
+        TEApplyNativeBatteryPercentToViews();
+    }
     gTENetShowLockCached = TEPrefBool(kNetSpeedShowOnLockKey, YES);
     gTEBatteryShowLockCached = TEPrefBool(kBatteryInfoShowOnLockKey, YES);
     gTEChargeShowLockCached = TEPrefBool(kChargePowerShowOnLockKey, YES);
@@ -7206,7 +7253,7 @@ static UIView *TEFindNativeBatteryItemView(void) {
 
 static void TERenderBatteryPercentOverlay(UIColor *statusColor) {
     if (!gTEBatteryPercentLabel) return;
-    if (!gTEBatteryPercentEnabled || gTEBatteryPercentValue < 0) {
+    if (!gTEBatteryPercentEnabled || gTEBatteryPercentValue < 0 || gTEBatteryNativePercentHooked) {
         gTEBatteryPercentLabel.hidden = YES;
         return;
     }
@@ -8045,6 +8092,7 @@ static void TEInstallStatusOverlayHooks(void) {
     // 状态栏自定义内容以内嵌子视图挂到主状态栏 _UIStatusBarForegroundView，
     // 由系统根视图 alpha 统一控制隐藏/恢复；这里只保留原生时钟隐藏所需的 setter hook。
     TEInstallStatusBarStringHooks();
+    TEInstallBatteryViewPercentHooks();
     TEInstallSystemIconHooks();
     // v2.7.34 TEMP DIAG: Switcher 状态栏 alpha/hidden 调用栈
     // v2.7.40: 只保留 UIStatusBar_Modern setAlpha:（控制中心期间抑制隐藏）；其余诊断 hook 已移除
@@ -8070,6 +8118,7 @@ static void TEStartStatusOverlayServices(void) {
         TEEnsureOverlayContentAndHost();
         TEUpdateStatusBarTimeState();
         TEReloadOverlayFeatureFlags();
+        TEApplyNativeBatteryPercentToViews();
         if (gTEStatusCheckTimer) return;
         gTEStatusCheckTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         if (!gTEStatusCheckTimer) return;
