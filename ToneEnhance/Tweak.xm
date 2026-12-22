@@ -5533,6 +5533,8 @@ static UIView *TEFindStatusBarHostView(void) {
         NSInteger ccnt = 0;
         UIView *cm = TEFindVisibleStatusBarModernDeep(coverWin, coverWin, &ccnt);
         if (cm) return TEOverlayHostFromStatusBarModern(cm);
+        // v2.7.49: 下拉过渡早期 CoverSheet 状态栏还没通过可见性检查时，先挂到 CoverSheet 窗口本体随下拉一起滑出，避免宿主空窗闪一下
+        return coverWin;
     }
     if (statusWin && TEControlCenterPresented()) {
         UIView *ccM = TEFindModernInWindow(statusWin);
