@@ -7214,23 +7214,24 @@ static void TERenderBatteryPercentOverlay(UIColor *statusColor) {
     // 不要立刻隐藏数字，沿用最后一次有效的电池位置，跟网速/温度标签一起同步显示。
     static CGRect sLastValidBatteryRect;
     static BOOL sHasLastValidBatteryRect = NO;
-    UIView *item = TEFindNativeBatteryItemView();
     CGRect r = CGRectZero;
     BOOL hasRect = NO;
-    if (item) {
-        r = [item convertRect:item.bounds toView:gTEOverlayContentView];
-        if (TEBatteryOverlayRectLooksValid(r)) {
-            hasRect = YES;
-            sLastValidBatteryRect = r;
-            sHasLastValidBatteryRect = YES;
-        }
+    // v2.8.14: 已有有效电池位置时直接使用，不再每帧查找原生电池视图。
+    // 状态栏几套实例切换期间查找会遍历视图树，正是数字晚于其它内容出现的原因；
+    // 只有首次启动或屏幕宽度变化（旋转等）导致旧坐标失效时才重新扫描。
+    if (sHasLastValidBatteryRect && TEBatteryOverlayRectLooksValid(sLastValidBatteryRect)) {
+        r = sLastValidBatteryRect;
+        hasRect = YES;
     }
-    if (!hasRect && sHasLastValidBatteryRect) {
-        // v2.8.13: 过渡期找不到原生电池（宿主正在切换）时无条件沿用最后一次有效位置，
-        // 不再额外比较容器尺寸，保证数字与网速/温度同帧显示。
-        if (TEBatteryOverlayRectLooksValid(sLastValidBatteryRect)) {
-            r = sLastValidBatteryRect;
-            hasRect = YES;
+    if (!hasRect) {
+        UIView *item = TEFindNativeBatteryItemView();
+        if (item) {
+            r = [item convertRect:item.bounds toView:gTEOverlayContentView];
+            if (TEBatteryOverlayRectLooksValid(r)) {
+                hasRect = YES;
+                sLastValidBatteryRect = r;
+                sHasLastValidBatteryRect = YES;
+            }
         }
     }
     if (!hasRect) {
