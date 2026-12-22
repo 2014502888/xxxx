@@ -2224,19 +2224,72 @@ static void TECCSensorStatusDidMoveHook(id self, SEL _cmd) {
 }
 
 // v2.8.4: 运营商名称隐藏（按 Flex3 补丁“运营商名称修改”的思路，把运营商名置为空格）
+static NSString * const kHideCarrierNameKey = @"hideCarrierNameEnabled";
+static NSArray<UIWindow *> *TEAllWindowsIncludingScenes(void);
 static void TECarrierOperatorNameSetHook(id self, SEL _cmd, id name) {
     IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, @" ");
+    if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, TEPrefBool(kHideCarrierNameKey, YES) ? @" " : name);
 }
 
 static void TECarrierOperatorNameForSlotHook(id self, SEL _cmd, id name, id slot) {
     IMP orig = TEOriginalIMPFor(self, _cmd);
-    if (orig) ((void (*)(id, SEL, id, id))orig)(self, _cmd, @" ", slot);
+    if (orig) ((void (*)(id, SEL, id, id))orig)(self, _cmd, TEPrefBool(kHideCarrierNameKey, YES) ? @" " : name, slot);
 }
 
 static id TECarrierOperatorNameGetHook(id self, SEL _cmd) {
     (void)self; (void)_cmd;
-    return @" ";
+    return TEPrefBool(kHideCarrierNameKey, YES) ? @" " : nil;
+}
+
+// v2.8.6: iOS 15 锁屏左上角运营商文字实际由 UIStatusBarWindow 里的 _UIStatusBarStringView 显示，
+// SBTelephonyManager 的运营商 setter 并不会更新它；直接拦截它的文本 setter 把非空文本置为空格。
+static BOOL TEStringIsNonBlank(id obj) {
+    if (![obj isKindOfClass:[NSString class]]) return NO;
+    return [[(NSString *)obj stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length] > 0;
+}
+
+static void TEStatusBarStringViewSetTextHook(id self, SEL _cmd, id text) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (!orig) return;
+    id safe = text;
+    if (TEPrefBool(kHideCarrierNameKey, YES) && TEStringIsNonBlank(text)) safe = @" ";
+    ((void (*)(id, SEL, id))orig)(self, _cmd, safe);
+}
+
+static void TEStatusBarStringViewSetAttributedTextHook(id self, SEL _cmd, id text) {
+    IMP orig = TEOriginalIMPFor(self, _cmd);
+    if (!orig) return;
+    id safe = text;
+    if (TEPrefBool(kHideCarrierNameKey, YES) && [text isKindOfClass:[NSAttributedString class]] && TEStringIsNonBlank([(NSAttributedString *)text string])) {
+        NSAttributedString *at = (NSAttributedString *)text;
+        NSDictionary *attrs = at.length > 0 ? [at attributesAtIndex:0 effectiveRange:NULL] : nil;
+        safe = [[[NSAttributedString alloc] initWithString:@" " attributes:attrs] autorelease];
+    }
+    ((void (*)(id, SEL, id))orig)(self, _cmd, safe);
+}
+
+static void TEHideCarrierStringViewsIfNeeded(void) {
+    if (!TEPrefBool(kHideCarrierNameKey, YES)) return;
+    Class sbStringCls = objc_getClass("_UIStatusBarStringView");
+    if (!sbStringCls) return;
+    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
+        NSString *wcls = NSStringFromClass([w class]) ?: @"";
+        if ([wcls rangeOfString:@"StatusBarWindow"].location == NSNotFound) continue;
+        NSMutableArray *q = [NSMutableArray arrayWithObject:w];
+        NSUInteger head = 0;
+        while (head < q.count && head < 300) {
+            UIView *v = q[head++];
+            for (UIView *sub in v.subviews) [q addObject:sub];
+            if (![v isKindOfClass:sbStringCls]) continue;
+            id t = nil;
+            if ([v respondsToSelector:@selector(text)]) t = [v performSelector:@selector(text)];
+            if (!TEStringIsNonBlank(t)) continue;
+            if ([v respondsToSelector:@selector(setText:)]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(v, @selector(setText:), @" ");
+            }
+            if (v.alpha > 0.0) v.alpha = 0.0;
+        }
+    }
 }
 
 static void TEInstallSpringBoardFeatureHooks(void) {
@@ -2387,10 +2440,12 @@ static void TEInstallSpringBoardFeatureHooks(void) {
     TEHookClassSelector("CCUISensorStatusView", "setHidden:", (IMP)TECCSensorStatusSetHiddenHook);
     TEHookClassSelector("CCUISensorStatusView", "didMoveToWindow", (IMP)TECCSensorStatusDidMoveHook);
 
-    // 19. 隐藏状态栏运营商名称（中国移动等），按 Flex3 思路把运营商名改成空格
+    // 19. 隐藏状态栏运营商名称（中国移动等）：SBTelephonyManager 置空格 + _UIStatusBarStringView 文本 setter 拦截
     TEHookClassSelector("SBTelephonyManager", "_reallySetOperatorName:", (IMP)TECarrierOperatorNameSetHook);
     TEHookClassSelector("SBTelephonyManager", "_reallySetOperatorName:forSlot:", (IMP)TECarrierOperatorNameForSlotHook);
     TEHookClassSelector("SBTelephonyManager", "operatorName", (IMP)TECarrierOperatorNameGetHook);
+    TEHookClassSelector("_UIStatusBarStringView", "setText:", (IMP)TEStatusBarStringViewSetTextHook);
+    TEHookClassSelector("_UIStatusBarStringView", "setAttributedText:", (IMP)TEStatusBarStringViewSetAttributedTextHook);
 }
 #pragma mark - 状态栏自定义（网速 / 电池温度电流 / 充电瓦数 / 自定义时间）
 
@@ -7627,67 +7682,8 @@ static void TERefreshCoverMirror(void) {
         gTEStatusWinMirrorView.image = gTECoverMirrorView.image;
     }
 }
-static void TECarrierDiagLogLine(NSString *line) {
-    if (!line) return;
-    FILE *fp = fopen("/var/mobile/Library/Preferences/te_carrier_diag.log", "a");
-    if (!fp) fp = fopen("/private/var/mobile/Library/Preferences/te_carrier_diag.log", "a");
-    if (fp) { fputs([line UTF8String], fp); fputs("\n", fp); fclose(fp); }
-}
-
-static void TEDiagLockCarrierViewsOnce(void) {
-    static BOOL sDumped = NO;
-    if (sDumped) return;
-    if (!TEOverlayCoverSheetPresented() && !TEIsLocked()) return;
-    static int sCoverTicks = 0;
-    sCoverTicks++;
-    if (sCoverTicks < 20) return;
-    sDumped = YES;
-    TECarrierDiagLogLine(@"=== CARRIER DUMP ===");
-    NSInteger hits = 0;
-    for (UIWindow *w in TEAllWindowsIncludingScenes()) {
-        if (!w) continue;
-        NSString *wcls = NSStringFromClass([w class]) ?: @"?";
-        TECarrierDiagLogLine([NSString stringWithFormat:@"WIN %@ h=%d a=%.2f lv=%.0f f=%@", wcls, w.hidden ? 1 : 0, w.alpha, (double)w.windowLevel, NSStringFromCGRect(w.bounds)]);
-        NSMutableArray *q = [NSMutableArray arrayWithObject:w];
-        NSUInteger head = 0, scanned = 0;
-        while (head < q.count && scanned < 8000 && hits < 80) {
-            UIView *v = q[head++]; scanned++;
-            for (UIView *sub in v.subviews) [q addObject:sub];
-            NSString *cls = NSStringFromClass([v class]) ?: @"?";
-            NSString *lcls = [cls lowercaseString];
-            NSString *txt = @"";
-            if ([v respondsToSelector:@selector(text)]) {
-                id t = [v performSelector:@selector(text)];
-                if ([t isKindOfClass:[NSString class]]) txt = (NSString *)t;
-            }
-            if (txt.length == 0 && [v respondsToSelector:@selector(attributedText)]) {
-                id t = [v performSelector:@selector(attributedText)];
-                if ([t isKindOfClass:[NSAttributedString class]]) txt = [(NSAttributedString *)t string] ?: @"";
-            }
-            if (txt.length == 0 && [v respondsToSelector:@selector(string)]) {
-                id t = [v performSelector:@selector(string)];
-                if ([t isKindOfClass:[NSString class]]) txt = (NSString *)t;
-            }
-            CGRect r = [v convertRect:v.bounds toView:nil];
-            BOOL topLeft = (r.origin.x >= -10.0 && r.origin.x < 240.0 && r.origin.y >= -10.0 && r.origin.y < 85.0 && r.size.width > 1.0 && r.size.height > 1.0);
-            BOOL nameHit = ([lcls rangeOfString:@"carrier"].location != NSNotFound || [lcls rangeOfString:@"operator"].location != NSNotFound || [lcls rangeOfString:@"serviceitem"].location != NSNotFound || [lcls rangeOfString:@"stringview"].location != NSNotFound || [lcls rangeOfString:@"statusbar"].location != NSNotFound);
-            BOOL txtHit = (txt.length > 0 && topLeft);
-            if (!nameHit && !txtHit) continue;
-            if (txt.length == 0 && !([lcls rangeOfString:@"carrier"].location != NSNotFound || [lcls rangeOfString:@"operator"].location != NSNotFound || [lcls rangeOfString:@"serviceitem"].location != NSNotFound)) continue;
-            hits++;
-            NSMutableString *chain = [NSMutableString string];
-            UIView *sv = v.superview;
-            for (int i = 0; sv && i < 5; i++, sv = sv.superview) {
-                [chain appendFormat:@"<-%@ ", NSStringFromClass([sv class]) ?: @"?"];
-            }
-            TECarrierDiagLogLine([NSString stringWithFormat:@"HIT win=%@ cls=%@ f=(%.1f,%.1f,%.1fx%.1f) h=%d a=%.2f txt=[%@] chain=%@", wcls, cls, r.origin.x, r.origin.y, r.size.width, r.size.height, v.hidden ? 1 : 0, v.alpha, txt, chain]);
-        }
-    }
-    TECarrierDiagLogLine([NSString stringWithFormat:@"=== DONE hits=%ld ===", (long)hits]);
-}
-
 static void TECheckStatusBarChange(void) {
-    TEDiagLockCarrierViewsOnce();
+    TEHideCarrierStringViewsIfNeeded();
     TEDiagCoverTick();
     TEForceSwitcherStatusBarVisibleDuringCC();
     TEDiagStateCheck();
